@@ -25,8 +25,6 @@ use axum::routing::{get, patch, post};
 use futures::stream::Stream;
 use serde::Deserialize;
 use tokio::sync::{RwLock, broadcast};
-use tokio_stream::StreamExt;
-use tokio_stream::wrappers::BroadcastStream;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -81,9 +79,6 @@ pub struct ServerState {
     store: Arc<dyn ConversationStore>,
     client: reqwest::Client,
     channels: Arc<RwLock<HashMap<Uuid, broadcast::Sender<CapturedEvent>>>>,
-    /// Control inputs queued while an ephemeral EC2 sandbox is cold-booting (~15s),
-    /// flushed automatically the instant the sandbox reports `Ready`.
-    queued_controls: Arc<RwLock<HashMap<Uuid, Vec<ControlInput>>>>,
 }
 
 impl ServerState {
@@ -97,7 +92,6 @@ impl ServerState {
             store,
             client,
             channels: Arc::new(RwLock::new(HashMap::new())),
-            queued_controls: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -148,11 +142,20 @@ impl ServerState {
                 .await;
         }
 
-        // Queue control input until sandbox finishes async provisioning and becomes Ready
-        {
-            let mut q = self.queued_controls.write().await;
-            q.entry(summary.id).or_default().push(input);
-        }
+        // Persist queued control input in PostgreSQL so ANY replica receiving the Ready
+        // webhook flushes it reliably (multi-replica safe, survives restarts).
+        self.store
+            .enqueue_control(summary.id, input)
+            .await
+            .map_err(|e| {
+                ErrorEnvelope::new(
+                    FailureCategory::Infrastructure,
+                    "control_queue_failed",
+                    e.to_string(),
+                    cid,
+                    true,
+                )
+            })?;
 
         if summary.sandbox_state == SandboxState::Starting {
             return Ok(());
@@ -882,35 +885,71 @@ async fn stream_conversation_events(
         .unwrap_or(0);
     let after_seq = query.after_seq.max(last_event_id);
 
-    let rx = state.broadcaster(id).await.subscribe();
+    let mut rx = state.broadcaster(id).await.subscribe();
     let replay = state
         .store
         .list_events_after(id, after_seq)
         .await
         .unwrap_or_default();
-    let last_replayed_seq = replay.last().map(|e| e.seq).unwrap_or(after_seq);
+    let mut last_sent_seq = after_seq;
 
-    let replay_stream = futures::stream::iter(replay.into_iter().filter_map(|ev| {
-        let data = serde_json::to_string(&ev).ok()?;
-        Some(Ok::<Event, Infallible>(
-            Event::default().id(ev.seq.to_string()).data(data),
-        ))
-    }));
-
-    let live_stream = BroadcastStream::new(rx).filter_map(move |item| match item {
-        Ok(ev) if ev.seq > last_replayed_seq => {
-            let data = serde_json::to_string(&ev).ok()?;
-            Some(Ok::<Event, Infallible>(
-                Event::default().id(ev.seq.to_string()).data(data),
-            ))
+    let (tx_sse, rx_sse) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(128);
+    for ev in replay {
+        if ev.seq > last_sent_seq {
+            last_sent_seq = ev.seq;
+            if let Ok(data) = serde_json::to_string(&ev) {
+                let _ = tx_sse
+                    .send(Ok(Event::default().id(ev.seq.to_string()).data(data)))
+                    .await;
+            }
         }
-        _ => None,
+    }
+
+    let store_clone = state.store.clone();
+    tokio::spawn(async move {
+        let mut poll_tick = tokio::time::interval(Duration::from_millis(500));
+        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    match msg {
+                        Ok(ev) if ev.seq > last_sent_seq => {
+                            last_sent_seq = ev.seq;
+                            if let Ok(data) = serde_json::to_string(&ev)
+                                && tx_sse.send(Ok(Event::default().id(ev.seq.to_string()).data(data))).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                        _ => {}
+                    }
+                }
+                _ = poll_tick.tick() => {
+                    if tx_sse.is_closed() {
+                        break;
+                    }
+                    if let Ok(missed) = store_clone.list_events_after(id, last_sent_seq).await {
+                        for ev in missed {
+                            if ev.seq > last_sent_seq {
+                                last_sent_seq = ev.seq;
+                                if let Ok(data) = serde_json::to_string(&ev)
+                                    && tx_sse.send(Ok(Event::default().id(ev.seq.to_string()).data(data))).await.is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     });
 
-    let combined: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
-        Box::pin(replay_stream.chain(live_stream));
+    let stream: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
+        Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx_sse));
 
-    Sse::new(combined)
+    Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()
 }
@@ -1522,10 +1561,11 @@ async fn handle_sandbox_lifecycle(
     }
 
     if notif.state == SandboxState::Ready {
-        let queued = {
-            let mut q = state.queued_controls.write().await;
-            q.remove(&notif.conversation_id).unwrap_or_default()
-        };
+        let queued = state
+            .store
+            .drain_queued_controls(notif.conversation_id)
+            .await
+            .unwrap_or_default();
         for input in queued {
             info!(
                 conversation_id = %notif.conversation_id,

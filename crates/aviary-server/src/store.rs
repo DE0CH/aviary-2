@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use async_trait::async_trait;
 use aviary_contracts::{
-    CapturedEvent, CheckpointDiff, ConversationDetail, ConversationSummary, CreateProjectRequest,
-    EffortLevel, FileRecord, HarnessEventKind, HarnessKind, InteractionMode, ModelSelection,
-    PendingPromptRecord, Project, ProjectScript, PromptStatus, SandboxState, SearchHit,
-    UpdateProjectRequest, UserPromptKind,
+    CapturedEvent, CheckpointDiff, ControlInput, ConversationDetail, ConversationSummary,
+    CreateProjectRequest, EffortLevel, FileRecord, HarnessEventKind, HarnessKind, InteractionMode,
+    ModelSelection, PendingPromptRecord, Project, ProjectScript, PromptStatus, SandboxState,
+    SearchHit, UpdateProjectRequest, UserPromptKind,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -114,6 +114,15 @@ pub trait ConversationStore: Send + Sync {
         &self,
         conversation_id: Uuid,
     ) -> Result<Vec<CheckpointDiff>, StoreError>;
+    async fn enqueue_control(
+        &self,
+        conversation_id: Uuid,
+        input: ControlInput,
+    ) -> Result<(), StoreError>;
+    async fn drain_queued_controls(
+        &self,
+        conversation_id: Uuid,
+    ) -> Result<Vec<ControlInput>, StoreError>;
     async fn create_project(
         &self,
         user_id: &str,
@@ -828,6 +837,53 @@ impl ConversationStore for PgConversationStore {
             .collect())
     }
 
+    async fn enqueue_control(
+        &self,
+        conversation_id: Uuid,
+        input: ControlInput,
+    ) -> Result<(), StoreError> {
+        let payload = serde_json::to_value(&input)?;
+        sqlx::query(
+            r#"
+            INSERT INTO queued_controls (conversation_id, payload)
+            VALUES ($1, $2)
+            "#,
+        )
+        .bind(conversation_id)
+        .bind(payload)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn drain_queued_controls(
+        &self,
+        conversation_id: Uuid,
+    ) -> Result<Vec<ControlInput>, StoreError> {
+        let rows = sqlx::query(
+            r#"
+            DELETE FROM queued_controls
+            WHERE id IN (
+                SELECT id FROM queued_controls
+                WHERE conversation_id = $1
+                ORDER BY id ASC
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING payload
+            "#,
+        )
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let ctrl: ControlInput = serde_json::from_value(r.get("payload"))?;
+            out.push(ctrl);
+        }
+        Ok(out)
+    }
+
     async fn create_project(
         &self,
         user_id: &str,
@@ -1075,6 +1131,7 @@ struct InMemoryData {
     prompts: HashMap<Uuid, Vec<PendingPromptRecord>>,
     files: HashMap<Uuid, Vec<FileRecord>>,
     checkpoints: HashMap<Uuid, Vec<CheckpointDiff>>,
+    queued_controls: HashMap<Uuid, Vec<ControlInput>>,
 }
 
 pub struct InMemoryConversationStore {
@@ -1429,6 +1486,34 @@ impl ConversationStore for InMemoryConversationStore {
             .checkpoints
             .get(&conversation_id)
             .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn enqueue_control(
+        &self,
+        conversation_id: Uuid,
+        input: ControlInput,
+    ) -> Result<(), StoreError> {
+        self.data
+            .write()
+            .await
+            .queued_controls
+            .entry(conversation_id)
+            .or_default()
+            .push(input);
+        Ok(())
+    }
+
+    async fn drain_queued_controls(
+        &self,
+        conversation_id: Uuid,
+    ) -> Result<Vec<ControlInput>, StoreError> {
+        Ok(self
+            .data
+            .write()
+            .await
+            .queued_controls
+            .remove(&conversation_id)
             .unwrap_or_default())
     }
 

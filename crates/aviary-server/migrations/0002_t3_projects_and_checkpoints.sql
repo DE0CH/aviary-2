@@ -41,3 +41,13 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 
 CREATE INDEX IF NOT EXISTS idx_checkpoints_conv_turn
     ON checkpoints (conversation_id, turn_index ASC);
+
+CREATE TABLE IF NOT EXISTS queued_controls (
+    id BIGSERIAL PRIMARY KEY,
+    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_queued_controls_conv
+    ON queued_controls (conversation_id, id ASC);
