@@ -1,0 +1,4 @@
+account_id     = "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID"
+zone_id        = "REPLACE_WITH_CLOUDFLARE_ZONE_ID"
+hetzner_lb_ip  = "REPLACE_WITH_HETZNER_LB_IP"
+allowed_emails = ["you@example.com"]
