@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: aviary
 resources:
   - namespace.yaml
+  - cluster-issuer.yaml
   - postgres-cluster.yaml
   - configmaps.yaml
   - deployments.yaml
