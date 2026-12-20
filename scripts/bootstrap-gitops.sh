@@ -16,6 +16,8 @@ helm upgrade --install cilium cilium/cilium \
   --namespace kube-system \
   --set ipam.mode=kubernetes \
   --set kubeProxyReplacement=true \
+  --set k8sServiceHost="${K8S_SERVICE_HOST:-10.0.1.10}" \
+  --set k8sServicePort="${K8S_SERVICE_PORT:-6443}" \
   --set securityContext.capabilities.ciliumAgent="{CHOWN,KILL,NET_ADMIN,NET_RAW,IPC_LOCK,SYS_ADMIN,SYS_RESOURCE,DAC_OVERRIDE,FOWNER,SETGID,SETUID}" \
   --set securityContext.capabilities.cleanCiliumState="{NET_ADMIN,SYS_ADMIN,SYS_RESOURCE}" \
   --set cgroup.autoMount.enabled=false \

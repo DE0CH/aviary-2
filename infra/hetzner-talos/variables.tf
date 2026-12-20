@@ -24,30 +24,31 @@ variable "network_zone" {
 
 variable "talos_version" {
   type        = string
-  default     = "v1.9.4"
+  default     = "v1.12.4"
   description = "Talos Linux version"
 }
 
 variable "kubernetes_version" {
   type        = string
-  default     = "1.32.2"
-  description = "Kubernetes version"
+  default     = "1.34.1"
+  description = "Kubernetes version compatible with Talos v1.12.4"
 }
 
-variable "talos_snapshot_id" {
+variable "talos_schematic_id" {
   type        = string
-  description = "Hetzner snapshot ID containing the Talos Linux x86_64 hcloud image (created via scripts/upload-talos-snapshot.sh)"
+  default     = "dc7b152cb3ea99b821fcb7340ce7168313ce393d663740b791c36f6e95fc8586"
+  description = "Talos Image Factory schematic ID (iscsi-tools + qemu-guest-agent)"
 }
 
 variable "cp_server_type" {
   type        = string
-  default     = "cpx21"
-  description = "Control plane instance type in Hetzner sin (3 vCPU, 4 GB RAM)"
+  default     = "cpx22"
+  description = "Control plane instance type in Hetzner sin (2 vCPU, 4 GB RAM)"
 }
 
 variable "worker_server_type" {
   type        = string
-  default     = "cpx31"
+  default     = "cpx32"
   description = "Worker instance type in Hetzner sin (4 vCPU, 8 GB RAM)"
 }
 
@@ -66,5 +67,5 @@ variable "worker_count" {
 variable "admin_cidrs" {
   type        = list(string)
   default     = ["0.0.0.0/0"]
-  description = "CIDRs allowed to reach Talos API (50000) and Kubernetes API (6443) — lock down to your IP/VPN"
+  description = "CIDRs allowed to reach Talos API (50000), K8s API (6443), and temporary rescue SSH (22)"
 }

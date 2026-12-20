@@ -3,6 +3,8 @@ locals {
   node_subnet_cidr     = "10.0.1.0/24"
   cp_ip_base           = 10
   worker_ip_base       = 20
+  talos_image_url      = "https://factory.talos.dev/image/${var.talos_schematic_id}/${var.talos_version}/hcloud-amd64.raw.xz"
+  talos_install_image  = "factory.talos.dev/installer/${var.talos_schematic_id}:${var.talos_version}"
 }
 
 resource "hcloud_network" "cluster" {
@@ -20,7 +22,15 @@ resource "hcloud_network_subnet" "nodes" {
 resource "hcloud_firewall" "talos" {
   name = "${var.cluster_name}-fw"
 
-  # Talos API (mTLS) — restrict admin_cidrs in production
+  # Temporary rescue-mode SSH (Talos itself has no SSH daemon once booted)
+  rule {
+    direction  = "in"
+    protocol   = "tcp"
+    port       = "22"
+    source_ips = var.admin_cidrs
+  }
+
+  # Talos API (mTLS)
   rule {
     direction  = "in"
     protocol   = "tcp"
@@ -28,7 +38,7 @@ resource "hcloud_firewall" "talos" {
     source_ips = var.admin_cidrs
   }
 
-  # Kubernetes API — restrict admin_cidrs in production
+  # Kubernetes API
   rule {
     direction  = "in"
     protocol   = "tcp"
@@ -50,6 +60,15 @@ resource "hcloud_firewall" "talos" {
     protocol   = "icmp"
     source_ips = ["0.0.0.0/0", "::/0"]
   }
+}
+
+resource "tls_private_key" "rescue_bootstrap" {
+  algorithm = "ED25519"
+}
+
+resource "hcloud_ssh_key" "rescue_bootstrap" {
+  name       = "${var.cluster_name}-rescue-bootstrap"
+  public_key = tls_private_key.rescue_bootstrap.public_key_openssh
 }
 
 resource "hcloud_placement_group" "workers" {
@@ -104,7 +123,9 @@ resource "hcloud_server" "control_plane" {
   name         = "${var.cluster_name}-cp-${count.index + 1}"
   server_type  = var.cp_server_type
   location     = var.location
-  image        = var.talos_snapshot_id
+  image        = "debian-12"
+  rescue       = "linux64"
+  ssh_keys     = [hcloud_ssh_key.rescue_bootstrap.id]
   firewall_ids = [hcloud_firewall.talos.id]
 
   labels = {
@@ -122,6 +143,10 @@ resource "hcloud_server" "control_plane" {
     ip         = "10.0.1.${local.cp_ip_base + count.index}"
   }
 
+  lifecycle {
+    ignore_changes = [rescue, ssh_keys, image]
+  }
+
   depends_on = [hcloud_network_subnet.nodes]
 }
 
@@ -130,7 +155,9 @@ resource "hcloud_server" "workers" {
   name               = "${var.cluster_name}-worker-${count.index + 1}"
   server_type        = var.worker_server_type
   location           = var.location
-  image              = var.talos_snapshot_id
+  image              = "debian-12"
+  rescue             = "linux64"
+  ssh_keys           = [hcloud_ssh_key.rescue_bootstrap.id]
   firewall_ids       = [hcloud_firewall.talos.id]
   placement_group_id = hcloud_placement_group.workers.id
 
@@ -149,7 +176,38 @@ resource "hcloud_server" "workers" {
     ip         = "10.0.1.${local.worker_ip_base + count.index}"
   }
 
+  lifecycle {
+    ignore_changes = [rescue, ssh_keys, image]
+  }
+
   depends_on = [hcloud_network_subnet.nodes]
+}
+
+# Flash Talos Linux directly onto each node in rescue mode (requires 0 Hetzner snapshots!)
+resource "terraform_data" "flash_control_plane" {
+  count = var.control_plane_count
+
+  triggers_replace = [hcloud_server.control_plane[count.index].id]
+
+  provisioner "local-exec" {
+    command = "${path.module}/../../scripts/flash-talos-node.sh '${hcloud_server.control_plane[count.index].ipv4_address}' '${local.talos_image_url}'"
+    environment = {
+      RESCUE_SSH_PRIVATE_KEY = tls_private_key.rescue_bootstrap.private_key_openssh
+    }
+  }
+}
+
+resource "terraform_data" "flash_workers" {
+  count = var.worker_count
+
+  triggers_replace = [hcloud_server.workers[count.index].id]
+
+  provisioner "local-exec" {
+    command = "${path.module}/../../scripts/flash-talos-node.sh '${hcloud_server.workers[count.index].ipv4_address}' '${local.talos_image_url}'"
+    environment = {
+      RESCUE_SSH_PRIVATE_KEY = tls_private_key.rescue_bootstrap.private_key_openssh
+    }
+  }
 }
 
 locals {
@@ -171,6 +229,9 @@ locals {
       }
     }
     machine = {
+      install = {
+        image = local.talos_install_image
+      }
       kubelet = {
         extraArgs = {
           cloud-provider = "external"
@@ -202,6 +263,7 @@ data "talos_machine_configuration" "worker" {
 
 resource "talos_machine_configuration_apply" "controlplane" {
   count                       = var.control_plane_count
+  depends_on                  = [terraform_data.flash_control_plane]
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.controlplane.machine_configuration
   node                        = hcloud_server.control_plane[count.index].ipv4_address
@@ -209,6 +271,7 @@ resource "talos_machine_configuration_apply" "controlplane" {
 
 resource "talos_machine_configuration_apply" "worker" {
   count                       = var.worker_count
+  depends_on                  = [terraform_data.flash_workers]
   client_configuration        = talos_machine_secrets.this.client_configuration
   machine_configuration_input = data.talos_machine_configuration.worker.machine_configuration
   node                        = hcloud_server.workers[count.index].ipv4_address
