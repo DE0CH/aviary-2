@@ -66,6 +66,7 @@ spec:
       containers:
         - name: aviary-server
           image: ghcr.io/de0ch/aviary-server:latest
+          imagePullPolicy: Always
           ports:
             - containerPort: 8081
           envFrom:
