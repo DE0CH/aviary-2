@@ -1,3 +1,10 @@
+# Enforce Full (strict) end-to-end TLS across deyaochen.com (prevents Flexible HTTP-80 308 loops)
+resource "cloudflare_zone_setting" "ssl" {
+  zone_id    = var.zone_id
+  setting_id = "ssl"
+  value      = "strict"
+}
+
 # Origin DNS record pointing directly to Hetzner Talos LB11 (DNS-only for clean Let's Encrypt TLS & SSE streaming)
 resource "cloudflare_dns_record" "api_origin" {
   zone_id = var.zone_id
