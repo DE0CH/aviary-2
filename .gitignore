@@ -1,0 +1,39 @@
+# Target & Build artifacts
+/target
+**/target
+Cargo.lock.bak
+
+# Web
+/web/node_modules
+/web/dist
+/web/.vite
+
+# Environment & Secrets (NEVER commit secrets — public repo!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.age
+talosconfig
+kubeconfig
+controlplane.yaml
+worker.yaml
+secrets.yaml
+*.tfvars
+!*.tfvars.example
+.terraform/
+*.tfstate
+*.tfstate.*
+.tofu/
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# OS & Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo

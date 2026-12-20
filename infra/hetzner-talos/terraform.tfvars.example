@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (gitignored) or pass via TF_VAR_* environment variables.
+cluster_name        = "aviary-2-sin"
+location            = "sin"
+network_zone        = "ap-southeast"
+talos_snapshot_id   = "REPLACE_WITH_TALOS_SNAPSHOT_ID"
+control_plane_count = 1
+worker_count        = 2
+cp_server_type      = "cpx21"
+worker_server_type  = "cpx31"
+admin_cidrs         = ["YOUR_ADMIN_IP/32"]

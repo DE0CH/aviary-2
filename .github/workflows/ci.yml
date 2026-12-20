@@ -1,0 +1,98 @@
+name: CI & Container Builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  rust-and-contracts:
+    name: Rust Lint, Contract Sync & E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (strict)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run unit, contract & 5-role E2E tests
+        run: cargo test --workspace
+      - name: Verify TypeScript contract bindings are in sync
+        run: |
+          cargo test -p aviary-contracts
+          git diff --exit-code -- web/src/contracts/
+
+  web-ui:
+    name: Mission Control Web UI Build
+    runs-on: ubuntu-latest
+    needs: rust-and-contracts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install & Build UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+  containers:
+    name: Build & Push GHCR Images
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [secret-scan, rust-and-contracts, web-ui]
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - aviary-edge
+          - aviary-server
+          - aviary-orchestrator
+          - aviary-gateway
+          - aviary-supervisor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: ${{ matrix.service }}
+          push: true
+          tags: |
+            ghcr.io/de0ch/${{ matrix.service }}:latest
+            ghcr.io/de0ch/${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

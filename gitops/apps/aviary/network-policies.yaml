@@ -1,0 +1,49 @@
+# Enforce the 5-role Aviary 2 zero-trust boundaries inside Talos K8s via Cilium NetworkPolicies
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aviary-server-ingress
+  namespace: aviary
+spec:
+  podSelector:
+    matchLabels:
+      app: aviary-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aviary-edge
+        - podSelector:
+            matchLabels:
+              app: aviary-gateway
+        - podSelector:
+            matchLabels:
+              app: aviary-orchestrator
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aviary-postgres-ingress
+  namespace: aviary
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: aviary-pg
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aviary-server
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: aviary-pg
+      ports:
+        - protocol: TCP
+          port: 5432

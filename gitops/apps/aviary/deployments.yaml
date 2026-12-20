@@ -1,0 +1,205 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-edge
+  namespace: aviary
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: aviary-edge
+  template:
+    metadata:
+      labels:
+        app: aviary-edge
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: aviary-edge
+          image: ghcr.io/de0ch/aviary-edge:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: aviary-config
+            - secretRef:
+                name: aviary-runtime-secrets
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-server
+  namespace: aviary
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: aviary-server
+  template:
+    metadata:
+      labels:
+        app: aviary-server
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: aviary-server
+          image: ghcr.io/de0ch/aviary-server:latest
+          ports:
+            - containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: aviary-config
+            - secretRef:
+                name: aviary-runtime-secrets
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: aviary-pg-app
+                  key: uri
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-orchestrator
+  namespace: aviary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aviary-orchestrator
+  template:
+    metadata:
+      labels:
+        app: aviary-orchestrator
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: aviary-orchestrator
+          image: ghcr.io/de0ch/aviary-orchestrator:latest
+          ports:
+            - containerPort: 8082
+          envFrom:
+            - configMapRef:
+                name: aviary-config
+            - secretRef:
+                name: aviary-runtime-secrets
+            - secretRef:
+                name: aviary-aws-orchestrator
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8082
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8082
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-gateway
+  namespace: aviary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aviary-gateway
+  template:
+    metadata:
+      labels:
+        app: aviary-gateway
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: aviary-gateway
+          image: ghcr.io/de0ch/aviary-gateway:latest
+          ports:
+            - name: http
+              containerPort: 8083
+          env:
+            - name: AVIARY_GATEWAY_POLICY_FILE
+              value: /etc/aviary/gateway-policy.toml
+          envFrom:
+            - configMapRef:
+                name: aviary-config
+            - secretRef:
+                name: aviary-runtime-secrets
+            - secretRef:
+                name: aviary-model-secrets
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/aviary
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8083
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8083
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+      volumes:
+        - name: policy
+          configMap:
+            name: aviary-gateway-policy

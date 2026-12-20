@@ -1,0 +1,17 @@
+[Unit]
+Description=Aviary 2 Fast-Boot Ephemeral Sandbox Supervisor
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/aviary-boot.sh
+Restart=no
+OOMScoreAdjust=-900
+MemoryHigh=85%
+MemoryMax=95%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

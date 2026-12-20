@@ -1,0 +1,12 @@
+title = "Aviary 2 Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow example/template placeholders and test keys"
+paths = [
+  '''\.env\.example$''',
+  '''\.tfvars\.example$''',
+  '''crates/aviary-testkit/.*''',
+]

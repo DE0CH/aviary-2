@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aviary-2-root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/DE0CH/aviary-2.git
+    targetRevision: main
+    path: gitops/platform
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aviary-2-app
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/DE0CH/aviary-2.git
+    targetRevision: main
+    path: gitops/apps/aviary
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aviary
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
