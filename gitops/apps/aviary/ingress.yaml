@@ -1,7 +1,11 @@
+# Origin Ingress on Hetzner Talos K8s for Cloudflare Edge Worker pass-through.
+# User traffic hits Cloudflare Workers at https://aviary.deyaochen.com, which terminates
+# GitHub OAuth, strips untrusted x-aviary-* headers, stamps X-Aviary-Edge-Auth, and
+# streams canonical REST + SSE straight to https://api.aviary.deyaochen.com.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: aviary-edge
+  name: aviary-api-origin
   namespace: aviary
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
@@ -12,16 +16,23 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - aviary.example.com
-      secretName: aviary-edge-tls
+        - api.aviary.deyaochen.com
+      secretName: aviary-api-origin-tls
   rules:
-    - host: aviary.example.com
+    - host: api.aviary.deyaochen.com
       http:
         paths:
-          - path: /
+          - path: /api/v1
             pathType: Prefix
             backend:
               service:
-                name: aviary-edge
+                name: aviary-server
                 port:
-                  number: 8080
+                  number: 8081
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: aviary-server
+                port:
+                  number: 8081

@@ -1,0 +1,28 @@
+name = "aviary-2-edge"
+main = "src/worker.ts"
+compatibility_date = "2025-02-14"
+
+# Serve the compiled Mission Control React SPA directly from Cloudflare's global edge
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/auth/*", "/healthz"]
+
+# Custom domain managed in Cloudflare DNS (deyaochen.com)
+[[routes]]
+pattern = "aviary.deyaochen.com"
+custom_domain = true
+
+[vars]
+PUBLIC_BASE_URL = "https://aviary.deyaochen.com"
+ORIGIN_SERVER_URL = "https://api.aviary.deyaochen.com"
+ALLOWED_GITHUB_LOGINS = "de0ch"
+
+# Secrets configured via `wrangler secret put` (NEVER commit):
+# - GITHUB_OAUTH_CLIENT_ID
+# - GITHUB_OAUTH_CLIENT_SECRET
+# - SESSION_SIGNING_SECRET
+# - AVIARY_EDGE_AUTH_SECRET
+# - AVIARY_INTERNAL_AUTH_SECRET (optional, for warm hints)
+# - ORIGIN_ORCHESTRATOR_URL (optional, for warm hints)

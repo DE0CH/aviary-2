@@ -62,6 +62,11 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
+      - name: Typecheck Cloudflare Edge Worker
+        working-directory: edge-cloudflare
+        run: |
+          npm ci
+          npm run typecheck
 
   containers:
     name: Build & Push GHCR Images

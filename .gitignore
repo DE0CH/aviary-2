@@ -3,10 +3,12 @@
 **/target
 Cargo.lock.bak
 
-# Web
+# Web & Cloudflare Edge
 /web/node_modules
 /web/dist
 /web/.vite
+/edge-cloudflare/node_modules
+/edge-cloudflare/.wrangler
 
 # Environment & Secrets (NEVER commit secrets — public repo!)
 .env
