@@ -32,8 +32,24 @@ sudo install -m 0755 /tmp/aviary-boot.sh /usr/local/sbin/aviary-boot.sh
 sudo install -m 0644 /tmp/aviary-boot.service /etc/systemd/system/aviary-boot.service
 sudo rm -f /tmp/aviary-supervisor /tmp/aviary-boot.sh /tmp/aviary-boot.service
 
-# 6. Strip slow cloud-init & non-essential daemons to approach the ~15s AWS boot floor
-sudo systemctl enable aviary-boot.service
+# 6. Bake fast static DHCP netplan config (since we strip slow cloud-init)
+sudo tee /etc/netplan/01-aviary-dhcp.yaml >/dev/null <<'NETPLAN'
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    all-en:
+      match:
+        name: "en*"
+      dhcp4: true
+      dhcp6: false
+      optional: true
+NETPLAN
+sudo chmod 600 /etc/netplan/01-aviary-dhcp.yaml
+sudo rm -f /etc/netplan/50-cloud-init.yaml
+
+# 7. Strip slow cloud-init & non-essential daemons to approach the ~15s AWS boot floor
+sudo systemctl enable systemd-networkd.service aviary-boot.service
 sudo systemctl disable --now \
   cloud-init.service cloud-init-local.service cloud-config.service cloud-final.service \
   apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service \

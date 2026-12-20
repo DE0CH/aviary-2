@@ -6,8 +6,20 @@
 # 4. Drops privileges to UID `sandbox` and execs `aviary-supervisor`.
 set -euo pipefail
 
-IMDS_TOKEN=$(curl -fsSL -X PUT "http://169.254.169.254/latest/api/token" \
-  -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+# Wait briefly for DHCP link + IMDSv2 (usually < 1s on Nitro)
+IMDS_TOKEN=""
+for _ in $(seq 1 50); do
+  IMDS_TOKEN=$(curl -fsSL --max-time 1 -X PUT "http://169.254.169.254/latest/api/token" \
+    -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null || true)
+  if [ -n "$IMDS_TOKEN" ]; then
+    break
+  fi
+  sleep 0.2
+done
+if [ -z "$IMDS_TOKEN" ]; then
+  echo "ERROR: timed out waiting for IMDSv2" >&2
+  exit 1
+fi
 USER_DATA=$(curl -fsSL -H "X-aws-ec2-metadata-token: ${IMDS_TOKEN}" \
   "http://169.254.169.254/latest/user-data")
 

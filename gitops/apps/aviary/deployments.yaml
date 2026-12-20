@@ -183,6 +183,8 @@ spec:
     spec:
       nodeSelector:
         kubernetes.io/hostname: aviary-2-sin-worker-1
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 45
       containers:
         - name: aviary-gateway
