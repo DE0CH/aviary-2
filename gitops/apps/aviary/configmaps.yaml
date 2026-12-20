@@ -23,6 +23,7 @@ data:
   gateway-policy.toml: |
     allowed_connect_hosts = [
       "*.googleapis.com",
+      "*.googleusercontent.com",
       "accounts.google.com",
       "oauth2.googleapis.com",
       "*.google.com",
