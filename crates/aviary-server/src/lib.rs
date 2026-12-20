@@ -48,18 +48,21 @@ impl ServerConfig {
             HarnessCatalogItem {
                 kind: HarnessKind::ClaudeCode,
                 display_name: "Claude Code".to_string(),
-                description: "Anthropic's agentic coding CLI with streaming tool use".to_string(),
-                default_model: "claude-sonnet-4-6".to_string(),
+                description: "Claude Code CLI routed through OpenRouter via Egress Gateway"
+                    .to_string(),
+                default_model: "anthropic/claude-sonnet-4.6".to_string(),
                 models: vec![
-                    "claude-sonnet-4-6".to_string(),
-                    "claude-opus-4-6".to_string(),
-                    "claude-haiku-4-5".to_string(),
+                    "anthropic/claude-sonnet-4.6".to_string(),
+                    "anthropic/claude-opus-4.6".to_string(),
+                    "anthropic/claude-haiku-4.5".to_string(),
+                    "openai/gpt-5.2-codex".to_string(),
+                    "deepseek/deepseek-r1".to_string(),
                 ],
             },
             HarnessCatalogItem {
                 kind: HarnessKind::Antigravity,
                 display_name: "Antigravity".to_string(),
-                description: "Google DeepMind's Antigravity CLI agent harness".to_string(),
+                description: "Google DeepMind's Antigravity CLI (Google subscription)".to_string(),
                 default_model: "gemini-2.5-pro".to_string(),
                 models: vec!["gemini-2.5-pro".to_string(), "gemini-2.5-flash".to_string()],
             },

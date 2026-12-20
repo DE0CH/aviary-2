@@ -44,8 +44,7 @@ def main() -> int:
 
     gh_client_id = input("GitHub OAuth Client ID (callback: https://aviary.deyaochen.com/auth/callback): ").strip()
     gh_client_secret = getpass.getpass("GitHub OAuth Client Secret: ").strip() if gh_client_id else ""
-    anthropic_key = getpass.getpass("Anthropic API Key (for Claude Code, optional): ").strip()
-    gemini_key = getpass.getpass("Gemini / Antigravity API Key (optional): ").strip()
+    openrouter_key = getpass.getpass("OpenRouter API Key (for Claude Code, optional): ").strip()
 
     config_dir = Path.home() / ".config" / "aviary-2"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -129,8 +128,7 @@ def main() -> int:
 
         model_cmd = [
             "kubectl", "-n", "aviary", "create", "secret", "generic", "aviary-model-secrets",
-            f"--from-literal=AVIARY_ANTHROPIC_API_KEY={anthropic_key}",
-            f"--from-literal=AVIARY_GEMINI_API_KEY={gemini_key}",
+            f"--from-literal=AVIARY_OPENROUTER_API_KEY={openrouter_key}",
             "--dry-run=client", "-o", "yaml",
         ]
         model_yaml = subprocess.check_output(model_cmd, text=True, env=env)
