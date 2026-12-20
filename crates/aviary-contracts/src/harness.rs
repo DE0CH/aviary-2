@@ -26,6 +26,40 @@ impl HarnessKind {
     }
 }
 
+/// Reasoning effort level (T3 Code `ModelSelection` option).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EffortLevel {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+/// Agent interaction/execution mode (T3 Code `ProviderInteractionMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum InteractionMode {
+    Auto,
+    Plan,
+    AcceptEdits,
+}
+
+/// Unified model & harness selection (modeled after T3 Code's `ModelSelection`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ModelSelection {
+    pub provider: HarnessKind,
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub interaction_mode: Option<InteractionMode>,
+}
+
 /// Layered instruction precedence: Organization (non-overridable) -> User -> Project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +100,12 @@ pub enum ControlInput {
         text: String,
         attachments: Vec<AttachmentRef>,
         instructions: Vec<LayeredInstruction>,
+        #[serde(default)]
+        turn_index: u32,
+        #[serde(default)]
+        effort: Option<EffortLevel>,
+        #[serde(default)]
+        interaction_mode: Option<InteractionMode>,
     },
     AnswerPrompt {
         correlation_id: String,
@@ -177,6 +217,14 @@ pub enum HarnessEventKind {
         detail: String,
         boot_ms: Option<u64>,
     },
+    CheckpointCreated {
+        turn_index: u32,
+        git_ref: String,
+        files_changed: u32,
+        insertions: u32,
+        deletions: u32,
+        diff: String,
+    },
 }
 
 /// Persisted canonical event record stored directly in PostgreSQL and streamed via SSE.
@@ -189,6 +237,8 @@ pub struct CapturedEvent {
     pub conversation_id: Uuid,
     pub sandbox_id: Option<Uuid>,
     pub lease_epoch: i64,
+    #[serde(default)]
+    pub turn_index: u32,
     pub correlation_id: String,
     pub created_at: DateTime<Utc>,
     pub kind: HarnessEventKind,

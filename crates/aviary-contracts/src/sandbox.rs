@@ -45,6 +45,10 @@ pub struct EnsureSandboxRequest {
     pub model: Option<String>,
     pub lease_epoch: i64,
     pub state_uri: Option<String>,
+    #[serde(default)]
+    pub project_repo_url: Option<String>,
+    #[serde(default)]
+    pub project_branch: Option<String>,
     pub correlation_id: String,
 }
 

@@ -5,7 +5,8 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::{
-    AttachmentRef, CapturedEvent, HarnessEventKind, HarnessKind, SandboxState, UserPromptKind,
+    AttachmentRef, CapturedEvent, CheckpointDiff, EffortLevel, HarnessEventKind, HarnessKind,
+    InteractionMode, Project, SandboxState, UserPromptKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -36,6 +37,7 @@ pub struct BootstrapResponse {
     pub deployment_name: String,
     pub contract_version: String,
     pub harnesses: Vec<HarnessCatalogItem>,
+    pub projects: Vec<Project>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -81,9 +83,13 @@ pub struct FileRecord {
 pub struct ConversationSummary {
     pub id: Uuid,
     pub user_id: String,
+    pub project_id: Option<Uuid>,
     pub title: String,
     pub harness: HarnessKind,
     pub model: String,
+    pub effort: Option<EffortLevel>,
+    pub interaction_mode: Option<InteractionMode>,
+    pub turn_count: u32,
     pub sandbox_state: SandboxState,
     pub active_sandbox_id: Option<Uuid>,
     pub lease_epoch: i64,
@@ -102,6 +108,7 @@ pub struct ConversationDetail {
     pub events: Vec<CapturedEvent>,
     pub pending_prompts: Vec<PendingPromptRecord>,
     pub files: Vec<FileRecord>,
+    pub checkpoints: Vec<CheckpointDiff>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -109,10 +116,16 @@ pub struct ConversationDetail {
 #[ts(export)]
 pub struct CreateConversationRequest {
     #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
     pub title: Option<String>,
     pub harness: HarnessKind,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub interaction_mode: Option<InteractionMode>,
     #[serde(default)]
     pub initial_message: Option<String>,
 }
@@ -124,6 +137,10 @@ pub struct ForkConversationRequest {
     pub target_harness: HarnessKind,
     #[serde(default)]
     pub target_model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub interaction_mode: Option<InteractionMode>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -137,6 +154,10 @@ pub struct SendMessageRequest {
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<AttachmentRef>,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub interaction_mode: Option<InteractionMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -186,6 +207,8 @@ pub struct IngestEventsRequest {
 pub struct IngestEventItem {
     pub id: Uuid,
     pub correlation_id: String,
+    #[serde(default)]
+    pub turn_index: u32,
     pub kind: HarnessEventKind,
 }
 

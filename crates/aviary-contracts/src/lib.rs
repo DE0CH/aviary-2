@@ -9,6 +9,7 @@ pub mod error;
 pub mod gateway;
 pub mod harness;
 pub mod headers;
+pub mod project;
 pub mod sandbox;
 
 /// Explicit wire contract version declared by every sandbox at boot and
@@ -20,6 +21,7 @@ pub use error::*;
 pub use gateway::*;
 pub use harness::*;
 pub use headers::*;
+pub use project::*;
 pub use sandbox::*;
 
 #[cfg(test)]

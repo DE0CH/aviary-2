@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod git_checkpoint;
 pub mod hygiene;
 pub mod sync;
 
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use crate::adapters::{
     AdapterContext, AntigravityAdapter, ClaudeCodeAdapter, HarnessAdapter, SyntheticAdapter,
 };
+use crate::git_checkpoint::{capture_turn_checkpoint, init_workspace_git};
 use crate::hygiene::{
     ContextHygieneTracker, apply_supervisor_oom_protection, materialize_layered_instructions,
 };
@@ -35,6 +37,8 @@ pub struct SupervisorConfig {
     pub lease_epoch: i64,
     pub harness: HarnessKind,
     pub model: Option<String>,
+    pub project_repo_url: Option<String>,
+    pub project_branch: Option<String>,
     pub sandbox_token: String,
     pub gateway_base_url: String,
     pub contract_version: String,
@@ -162,6 +166,28 @@ pub async fn run_supervisor(config: SupervisorConfig) -> anyhow::Result<()> {
         }
     }
 
+    // 4.5. Initialize Git workspace + optional project repo clone for per-turn checkpoints
+    let proxy_url = {
+        let host = config
+            .gateway_base_url
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or("10.200.0.1:8083")
+            .split(':')
+            .next()
+            .unwrap_or("10.200.0.1");
+        format!("http://sandbox:{}@{host}:8084", config.sandbox_token)
+    };
+    init_workspace_git(
+        &config.workspace_dir,
+        config.project_repo_url.as_deref(),
+        config.project_branch.as_deref(),
+        config.project_repo_url.as_ref().map(|_| proxy_url.as_str()),
+    )
+    .await;
+
     // 5. Instantiate pluggable HarnessAdapter
     let adapter: Arc<dyn HarnessAdapter> = match config.harness {
         HarnessKind::ClaudeCode => Arc::new(ClaudeCodeAdapter::new()),
@@ -207,6 +233,12 @@ pub async fn run_supervisor(config: SupervisorConfig) -> anyhow::Result<()> {
                     | ControlInput::CompactContext { correlation_id } => correlation_id.clone(),
                 };
 
+                let turn_index = match &ctrl {
+                    ControlInput::SendMessage { turn_index, .. } => *turn_index,
+                    _ => 0,
+                };
+                let is_send_message = matches!(&ctrl, ControlInput::SendMessage { .. });
+
                 if let ControlInput::SendMessage { instructions, text, .. } = &ctrl {
                     hygiene.record_bytes(text.len() as u64);
                     if let Err(e) = materialize_layered_instructions(&config.workspace_dir, instructions).await {
@@ -228,6 +260,7 @@ pub async fn run_supervisor(config: SupervisorConfig) -> anyhow::Result<()> {
                             events: vec![IngestEventItem {
                                 id: Uuid::new_v4(),
                                 correlation_id: cid_clone.clone(),
+                                turn_index,
                                 kind,
                             }],
                         };
@@ -259,6 +292,11 @@ pub async fn run_supervisor(config: SupervisorConfig) -> anyhow::Result<()> {
                         message: e.to_string(),
                     }).await;
                 }
+                if is_send_message
+                    && let Some(cp_ev) = capture_turn_checkpoint(&config.workspace_dir, turn_index).await
+                {
+                    let _ = ev_tx.send(cp_ev).await;
+                }
                 drop(ev_tx);
                 let _ = forwarder.await;
 
@@ -281,6 +319,7 @@ pub async fn run_supervisor(config: SupervisorConfig) -> anyhow::Result<()> {
                         events: vec![IngestEventItem {
                             id: Uuid::new_v4(),
                             correlation_id: correlation_id.clone(),
+                            turn_index,
                             kind: HarnessEventKind::ContextCompacted {
                                 before_bytes: before,
                                 after_bytes: after,

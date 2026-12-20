@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use aviary_contracts::{ControlInput, FailureCategory, HarnessEventKind, UserPromptKind};
+use aviary_contracts::{
+    ControlInput, EffortLevel, FailureCategory, HarnessEventKind, InteractionMode, UserPromptKind,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -81,11 +83,23 @@ impl HarnessAdapter for ClaudeCodeAdapter {
             }
             ControlInput::CompactContext { .. } => Ok(()),
             ControlInput::AnswerPrompt { answer, .. } => {
-                self.run_claude_turn(ctx, &format!("User answered prompt: {answer}"), events)
-                    .await
+                self.run_claude_turn(
+                    ctx,
+                    &format!("User answered prompt: {answer}"),
+                    None,
+                    None,
+                    events,
+                )
+                .await
             }
-            ControlInput::SendMessage { text, .. } => {
-                self.run_claude_turn(ctx, &text, events).await
+            ControlInput::SendMessage {
+                text,
+                effort,
+                interaction_mode,
+                ..
+            } => {
+                self.run_claude_turn(ctx, &text, effort, interaction_mode, events)
+                    .await
             }
         }
     }
@@ -100,6 +114,8 @@ impl ClaudeCodeAdapter {
         &self,
         ctx: &AdapterContext,
         prompt: &str,
+        _effort: Option<EffortLevel>,
+        interaction_mode: Option<InteractionMode>,
         events: mpsc::Sender<HarnessEventKind>,
     ) -> anyhow::Result<()> {
         let started = Instant::now();
@@ -123,9 +139,21 @@ impl ClaudeCodeAdapter {
             .arg(prompt)
             .arg("--output-format")
             .arg("stream-json")
-            .arg("--verbose")
-            .arg("--dangerously-skip-permissions")
-            .arg("--model")
+            .arg("--verbose");
+
+        match interaction_mode {
+            Some(InteractionMode::Plan) => {
+                cmd.arg("--permission-mode").arg("plan");
+            }
+            Some(InteractionMode::AcceptEdits) => {
+                cmd.arg("--permission-mode").arg("acceptEdits");
+            }
+            Some(InteractionMode::Auto) | None => {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+        }
+
+        cmd.arg("--model")
             .arg(model)
             // Zero long-lived secrets in sandbox: gateway verifies sandbox JWT and injects OpenRouter key!
             .env("ANTHROPIC_BASE_URL", &anthropic_base)
@@ -435,10 +463,24 @@ impl HarnessAdapter for AntigravityAdapter {
             }
             ControlInput::CompactContext { .. } => Ok(()),
             ControlInput::AnswerPrompt { answer, .. } => {
-                self.run_agy_turn(ctx, &format!("User answered prompt: {answer}"), events)
+                self.run_agy_turn(
+                    ctx,
+                    &format!("User answered prompt: {answer}"),
+                    None,
+                    None,
+                    events,
+                )
+                .await
+            }
+            ControlInput::SendMessage {
+                text,
+                effort,
+                interaction_mode,
+                ..
+            } => {
+                self.run_agy_turn(ctx, &text, effort, interaction_mode, events)
                     .await
             }
-            ControlInput::SendMessage { text, .. } => self.run_agy_turn(ctx, &text, events).await,
         }
     }
 
@@ -452,6 +494,8 @@ impl AntigravityAdapter {
         &self,
         ctx: &AdapterContext,
         prompt: &str,
+        effort: Option<EffortLevel>,
+        interaction_mode: Option<InteractionMode>,
         events: mpsc::Sender<HarnessEventKind>,
     ) -> anyhow::Result<()> {
         let started = Instant::now();
@@ -474,10 +518,34 @@ impl AntigravityAdapter {
             .arg("--output-format")
             .arg("stream-json")
             .arg("--no-server")
-            .arg("--dangerously-skip-permissions")
             .arg("--model")
-            .arg(model)
-            .env("HOME", &agy_home)
+            .arg(model);
+
+        if let Some(eff) = effort {
+            let eff_str = match eff {
+                EffortLevel::Low => "low",
+                EffortLevel::Medium => "medium",
+                EffortLevel::High => "high",
+                EffortLevel::Xhigh => "xhigh",
+            };
+            cmd.arg("--effort").arg(eff_str);
+        }
+
+        match interaction_mode {
+            Some(InteractionMode::Plan) => {
+                cmd.arg("--mode").arg("plan");
+            }
+            Some(InteractionMode::AcceptEdits) => {
+                cmd.arg("--mode").arg("accept-edits");
+            }
+            Some(InteractionMode::Auto) | None => {
+                cmd.arg("--mode")
+                    .arg("auto")
+                    .arg("--dangerously-skip-permissions");
+            }
+        }
+
+        cmd.env("HOME", &agy_home)
             .env("HTTPS_PROXY", &proxy_url)
             .env("HTTP_PROXY", &proxy_url)
             .env("https_proxy", &proxy_url)

@@ -355,6 +355,8 @@ async fn ensure_sandbox(
         lease_epoch: req.lease_epoch,
         harness: req.harness,
         model: req.model,
+        project_repo_url: req.project_repo_url,
+        project_branch: req.project_branch,
         sandbox_token: token,
         gateway_base_url: state.config.sandbox_gateway_url.clone(),
         contract_version: CONTRACT_VERSION.to_string(),

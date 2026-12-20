@@ -22,6 +22,8 @@ pub struct LaunchSpec {
     pub lease_epoch: i64,
     pub harness: HarnessKind,
     pub model: Option<String>,
+    pub project_repo_url: Option<String>,
+    pub project_branch: Option<String>,
     pub sandbox_token: String,
     pub gateway_base_url: String,
     pub contract_version: String,
@@ -100,6 +102,8 @@ impl AwsEc2Backend {
              AVIARY_LEASE_EPOCH={}\n\
              AVIARY_HARNESS={}\n\
              AVIARY_MODEL={}\n\
+             AVIARY_PROJECT_REPO_URL={}\n\
+             AVIARY_PROJECT_BRANCH={}\n\
              AVIARY_SANDBOX_TOKEN={}\n\
              AVIARY_GATEWAY_URL={}\n\
              AVIARY_CONTRACT_VERSION={}\n\
@@ -112,6 +116,8 @@ impl AwsEc2Backend {
             spec.lease_epoch,
             harness,
             spec.model.as_deref().unwrap_or(""),
+            spec.project_repo_url.as_deref().unwrap_or(""),
+            spec.project_branch.as_deref().unwrap_or(""),
             spec.sandbox_token,
             spec.gateway_base_url,
             spec.contract_version,
@@ -292,6 +298,14 @@ impl ComputeBackend for LocalProcessBackend {
             .env("AVIARY_LEASE_EPOCH", spec.lease_epoch.to_string())
             .env("AVIARY_HARNESS", harness)
             .env("AVIARY_MODEL", spec.model.unwrap_or_default())
+            .env(
+                "AVIARY_PROJECT_REPO_URL",
+                spec.project_repo_url.unwrap_or_default(),
+            )
+            .env(
+                "AVIARY_PROJECT_BRANCH",
+                spec.project_branch.unwrap_or_default(),
+            )
             .env("AVIARY_SANDBOX_TOKEN", spec.sandbox_token)
             .env("AVIARY_GATEWAY_URL", spec.gateway_base_url)
             .env("AVIARY_CONTRACT_VERSION", spec.contract_version)

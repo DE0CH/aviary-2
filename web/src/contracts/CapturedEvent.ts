@@ -4,4 +4,4 @@ import type { HarnessEventKind } from "./HarnessEventKind";
 /**
  * Persisted canonical event record stored directly in PostgreSQL and streamed via SSE.
  */
-export type CapturedEvent = { seq: bigint, id: string, conversation_id: string, sandbox_id: string | null, lease_epoch: bigint, correlation_id: string, created_at: string, kind: HarnessEventKind, };
+export type CapturedEvent = { seq: bigint, id: string, conversation_id: string, sandbox_id: string | null, lease_epoch: bigint, turn_index: number, correlation_id: string, created_at: string, kind: HarnessEventKind, };

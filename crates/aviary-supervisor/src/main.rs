@@ -31,6 +31,12 @@ async fn main() -> anyhow::Result<()> {
         lease_epoch,
         harness,
         model: std::env::var("AVIARY_MODEL").ok().filter(|s| !s.is_empty()),
+        project_repo_url: std::env::var("AVIARY_PROJECT_REPO_URL")
+            .ok()
+            .filter(|s| !s.is_empty()),
+        project_branch: std::env::var("AVIARY_PROJECT_BRANCH")
+            .ok()
+            .filter(|s| !s.is_empty()),
         sandbox_token: std::env::var("AVIARY_SANDBOX_TOKEN")?,
         gateway_base_url: std::env::var("AVIARY_GATEWAY_URL")?,
         contract_version: std::env::var("AVIARY_CONTRACT_VERSION")

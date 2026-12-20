@@ -11,8 +11,8 @@ RestartSec=1
 OOMScoreAdjust=-900
 MemoryHigh=85%
 MemoryMax=95%
-StandardOutput=journal
-StandardError=journal
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target

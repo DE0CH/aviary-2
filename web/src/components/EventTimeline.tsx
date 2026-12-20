@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileCode2,
+  GitCommitHorizontal,
   HelpCircle,
   Layers,
   Server,
@@ -22,6 +23,7 @@ interface EventTimelineProps {
   pendingPrompts: PendingPromptRecord[];
   onAnswerPrompt: (promptId: string, answer: JsonValue) => Promise<void>;
   onSelectFileTab: () => void;
+  onSelectDiffTurn: (turnIndex: number) => void;
 }
 
 export function EventTimeline({
@@ -29,6 +31,7 @@ export function EventTimeline({
   pendingPrompts,
   onAnswerPrompt,
   onSelectFileTab,
+  onSelectDiffTurn,
 }: EventTimelineProps) {
   const toolResultsByCallId = useMemo(() => {
     const map = new Map<
@@ -80,7 +83,7 @@ export function EventTimeline({
                 className="ml-auto max-w-[85%] rounded-xl border border-cyan-500/25 bg-cyan-950/30 px-4 py-3 text-sm text-zinc-100 shadow-sm"
               >
                 <div className="mb-1 flex items-center justify-between gap-4 font-mono text-[10px] uppercase tracking-wider text-cyan-400/80">
-                  <span>You</span>
+                  <span>{ev.turn_index > 0 ? `You · Turn ${ev.turn_index}` : 'You'}</span>
                   <span>#{String(ev.seq)}</span>
                 </div>
                 <p className="whitespace-pre-wrap leading-relaxed">{k.text}</p>
@@ -238,6 +241,31 @@ export function EventTimeline({
                 </span>
                 <span className="text-zinc-500">{k.summary}</span>
               </div>
+            );
+
+          case 'checkpoint_created':
+            return (
+              <button
+                key={ev.id}
+                type="button"
+                onClick={() => onSelectDiffTurn(k.turn_index)}
+                className="flex items-center justify-between rounded-lg border border-cyan-500/25 bg-cyan-950/15 px-3.5 py-2 text-left transition hover:border-cyan-500/50 hover:bg-cyan-950/30"
+              >
+                <div className="flex items-center gap-2.5">
+                  <GitCommitHorizontal className="h-4 w-4 text-cyan-400" />
+                  <div>
+                    <div className="font-mono text-xs font-medium text-cyan-100">
+                      Turn {k.turn_index} Checkpoint · {k.files_changed}{' '}
+                      {k.files_changed === 1 ? 'file' : 'files'}
+                    </div>
+                    <div className="font-mono text-[11px] text-zinc-500">
+                      <span className="text-emerald-400">+{k.insertions}</span>{' '}
+                      <span className="text-rose-400">-{k.deletions}</span> · {k.git_ref}
+                    </div>
+                  </div>
+                </div>
+                <span className="font-mono text-[11px] text-cyan-300">View Diff →</span>
+              </button>
             );
         }
       })}

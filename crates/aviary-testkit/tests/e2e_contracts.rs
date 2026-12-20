@@ -8,9 +8,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use aviary_contracts::{
     AnswerPromptRequest, CONTRACT_VERSION, ConversationDetail, ConversationSummary,
-    CreateConversationRequest, ForkConversationRequest, GatewayPolicyConfig, HarnessEventKind,
-    HarnessKind, IngestEventItem, IngestEventsRequest, RouteAuthMode, SandboxBootHandshake,
-    SandboxState, SearchResponse, SendMessageRequest, UserProfile, VirtualServiceConfig,
+    CreateConversationRequest, CreateProjectRequest, EffortLevel, ForkConversationRequest,
+    GatewayPolicyConfig, HarnessEventKind, HarnessKind, IngestEventItem, IngestEventsRequest,
+    InteractionMode, Project, RouteAuthMode, SandboxBootHandshake, SandboxState, SearchResponse,
+    SendMessageRequest, TurnRangeDiffResponse, UserProfile, VirtualServiceConfig,
 };
 use aviary_edge::{EdgeConfig, EdgeState};
 use aviary_gateway::{GatewayConfig, GatewayState};
@@ -36,6 +37,8 @@ impl ComputeBackend for InProcessSupervisorBackend {
             lease_epoch: spec.lease_epoch,
             harness: spec.harness,
             model: spec.model,
+            project_repo_url: spec.project_repo_url,
+            project_branch: spec.project_branch,
             sandbox_token: spec.sandbox_token,
             gateway_base_url: spec.gateway_base_url,
             contract_version: spec.contract_version,
@@ -197,13 +200,34 @@ async fn full_five_role_synthetic_e2e_flow() {
         .expect("bootstrap");
     assert!(boot.status().is_success());
 
-    // Create conversation with Synthetic harness and initial message requesting approval
+    // Create a T3-style Project first
+    let project: Project = client
+        .post(format!("{edge_url}/api/v1/projects"))
+        .json(&CreateProjectRequest {
+            name: "aviary-2".to_string(),
+            repo_url: None,
+            default_branch: Some("main".to_string()),
+            scripts: vec![],
+            default_model_selection: None,
+        })
+        .send()
+        .await
+        .expect("create project")
+        .json()
+        .await
+        .expect("parse project");
+    assert_eq!(project.name, "aviary-2");
+
+    // Create conversation with Synthetic harness, linked to project, with effort & interaction_mode
     let created: ConversationSummary = client
         .post(format!("{edge_url}/api/v1/conversations"))
         .json(&CreateConversationRequest {
+            project_id: Some(project.id),
             title: Some("Deploy Talos cluster".to_string()),
             harness: HarnessKind::Synthetic,
             model: None,
+            effort: Some(EffortLevel::High),
+            interaction_mode: Some(InteractionMode::Auto),
             initial_message: Some("Build and ask approval before applying".to_string()),
         })
         .send()
@@ -212,8 +236,12 @@ async fn full_five_role_synthetic_e2e_flow() {
         .json()
         .await
         .expect("parse conv");
+    assert_eq!(created.project_id, Some(project.id));
+    assert_eq!(created.effort, Some(EffortLevel::High));
+    assert_eq!(created.interaction_mode, Some(InteractionMode::Auto));
+    assert_eq!(created.turn_count, 1);
 
-    // Wait for async sandbox boot -> Ready -> TurnComplete + Artifact + PendingPrompt
+    // Wait for async sandbox boot -> Ready -> TurnComplete + CheckpointCreated + Artifact + PendingPrompt
     let mut detail: Option<ConversationDetail> = None;
     for _ in 0..40 {
         let d: ConversationDetail = client
@@ -228,14 +256,15 @@ async fn full_five_role_synthetic_e2e_flow() {
             .events
             .iter()
             .any(|e| matches!(e.kind, HarnessEventKind::TurnComplete { .. }));
-        if has_complete {
+        let has_checkpoint = !d.checkpoints.is_empty();
+        if has_complete && has_checkpoint {
             detail = Some(d);
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    let detail = detail.expect("sandbox did not finish synthetic turn in time");
+    let detail = detail.expect("sandbox did not finish synthetic turn + checkpoint in time");
     assert_eq!(detail.summary.sandbox_state, SandboxState::Ready);
     assert!(
         !detail.files.is_empty(),
@@ -246,6 +275,30 @@ async fn full_five_role_synthetic_e2e_flow() {
         1,
         "approval prompt should be persisted"
     );
+    assert_eq!(
+        detail.checkpoints.len(),
+        1,
+        "per-turn git checkpoint diff should be persisted"
+    );
+    assert_eq!(detail.checkpoints[0].turn_index, 1);
+    assert!(detail.checkpoints[0].files_changed >= 1);
+    assert!(detail.checkpoints[0].diff.contains("NOTES.md"));
+
+    // Verify turn-range diff endpoint
+    let diff_resp: TurnRangeDiffResponse = client
+        .get(format!(
+            "{edge_url}/api/v1/conversations/{}/diff?from=0&to=1",
+            created.id
+        ))
+        .send()
+        .await
+        .expect("get diff")
+        .json()
+        .await
+        .expect("parse diff");
+    assert_eq!(diff_resp.from_turn, 0);
+    assert_eq!(diff_resp.to_turn, 1);
+    assert!(diff_resp.diff.contains("NOTES.md"));
 
     // Answer the pending approval prompt
     let prompt_id = detail.pending_prompts[0].id;
@@ -282,6 +335,8 @@ async fn full_five_role_synthetic_e2e_flow() {
         .json(&ForkConversationRequest {
             target_harness: HarnessKind::Antigravity,
             target_model: None,
+            effort: None,
+            interaction_mode: None,
             title: None,
             initial_message: None,
         })
@@ -315,6 +370,8 @@ async fn full_five_role_synthetic_e2e_flow() {
         .json(&SendMessageRequest {
             text: "Follow up message".to_string(),
             attachments: vec![],
+            effort: Some(EffortLevel::Medium),
+            interaction_mode: Some(InteractionMode::Plan),
         })
         .send()
         .await
@@ -454,6 +511,7 @@ async fn gateway_policy_fencing_and_contract_version_enforcement() {
             events: vec![IngestEventItem {
                 id: Uuid::new_v4(),
                 correlation_id: "c1".to_string(),
+                turn_index: 1,
                 kind: HarnessEventKind::TextDelta {
                     text: "spoofed".to_string(),
                 },

@@ -4,12 +4,16 @@ import type { CapturedEvent } from './contracts/CapturedEvent';
 import type { ConversationDetail } from './contracts/ConversationDetail';
 import type { ConversationSummary } from './contracts/ConversationSummary';
 import type { CreateConversationRequest } from './contracts/CreateConversationRequest';
+import type { CreateProjectRequest } from './contracts/CreateProjectRequest';
 import type { ErrorEnvelope } from './contracts/ErrorEnvelope';
 import type { ForkConversationRequest } from './contracts/ForkConversationRequest';
 import type { InterruptRequest } from './contracts/InterruptRequest';
 import type { PendingPromptRecord } from './contracts/PendingPromptRecord';
+import type { Project } from './contracts/Project';
 import type { SearchResponse } from './contracts/SearchResponse';
 import type { SendMessageRequest } from './contracts/SendMessageRequest';
+import type { TurnRangeDiffResponse } from './contracts/TurnRangeDiffResponse';
+import type { UpdateProjectRequest } from './contracts/UpdateProjectRequest';
 import type { UserProfile } from './contracts/UserProfile';
 
 export interface AuthMeResponse {
@@ -64,6 +68,21 @@ export const api = {
   authMe: () => request<AuthMeResponse>('/auth/me'),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   bootstrap: () => request<BootstrapResponse>('/api/v1/bootstrap'),
+  listProjects: () => request<Project[]>('/api/v1/projects'),
+  createProject: (body: CreateProjectRequest) =>
+    request<Project>('/api/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateProject: (id: string, body: UpdateProjectRequest) =>
+    request<Project>(`/api/v1/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteProject: (id: string) =>
+    request<void>(`/api/v1/projects/${id}`, {
+      method: 'DELETE',
+    }),
   listConversations: () => request<ConversationSummary[]>('/api/v1/conversations'),
   createConversation: (body: CreateConversationRequest) =>
     request<ConversationSummary>('/api/v1/conversations', {
@@ -72,6 +91,10 @@ export const api = {
     }),
   getConversation: (id: string) =>
     request<ConversationDetail>(`/api/v1/conversations/${id}`),
+  getConversationDiff: (id: string, from: number, to?: number) => {
+    const qs = to !== undefined ? `from=${from}&to=${to}` : `from=${from}`;
+    return request<TurnRangeDiffResponse>(`/api/v1/conversations/${id}/diff?${qs}`);
+  },
   sendMessage: (id: string, body: SendMessageRequest) =>
     request<CapturedEvent>(`/api/v1/conversations/${id}/messages`, {
       method: 'POST',

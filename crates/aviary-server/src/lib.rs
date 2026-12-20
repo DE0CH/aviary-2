@@ -7,20 +7,21 @@ use std::time::Duration;
 
 use aviary_contracts::{
     AnswerPromptRequest, BootstrapResponse, CONTRACT_VERSION, CapturedEvent, ControlInput,
-    ConversationSummary, CreateConversationRequest, EnsureSandboxRequest, ErrorEnvelope,
-    FailureCategory, ForkConversationRequest, HEADER_CONVERSATION_ID, HEADER_CORRELATION_ID,
-    HEADER_EDGE_AUTH, HEADER_GATEWAY_AUTH, HEADER_INTERNAL_AUTH, HEADER_LEASE_EPOCH,
-    HEADER_SANDBOX_ID, HEADER_USER_AVATAR, HEADER_USER_ID, HEADER_USER_LOGIN, HarnessCatalogItem,
-    HarnessEventKind, HarnessKind, IngestEventsRequest, IngestEventsResponse, InstructionLayer,
-    InterruptRequest, LayeredInstruction, SandboxLifecycleNotification, SandboxState,
-    SandboxStatusResponse, SearchResponse, SendMessageRequest, StopSandboxRequest, UserProfile,
+    ConversationSummary, CreateConversationRequest, CreateProjectRequest, EnsureSandboxRequest,
+    ErrorEnvelope, FailureCategory, ForkConversationRequest, HEADER_CONVERSATION_ID,
+    HEADER_CORRELATION_ID, HEADER_EDGE_AUTH, HEADER_GATEWAY_AUTH, HEADER_INTERNAL_AUTH,
+    HEADER_LEASE_EPOCH, HEADER_SANDBOX_ID, HEADER_USER_AVATAR, HEADER_USER_ID, HEADER_USER_LOGIN,
+    HarnessCatalogItem, HarnessEventKind, HarnessKind, IngestEventsRequest, IngestEventsResponse,
+    InstructionLayer, InterruptRequest, LayeredInstruction, SandboxLifecycleNotification,
+    SandboxState, SandboxStatusResponse, SearchResponse, SendMessageRequest, StopSandboxRequest,
+    TurnRangeDiffResponse, UpdateProjectRequest, UserProfile,
 };
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use futures::stream::Stream;
 use serde::Deserialize;
 use tokio::sync::{RwLock, broadcast};
@@ -168,6 +169,15 @@ impl ServerState {
             )
         })?;
 
+        let (project_repo_url, project_branch) = if let Some(pid) = summary.project_id {
+            match self.store.get_project(pid, &summary.user_id).await {
+                Ok(p) => (p.repo_url, Some(p.default_branch)),
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
         let req = EnsureSandboxRequest {
             conversation_id: summary.id,
             user_id: summary.user_id.clone(),
@@ -175,6 +185,8 @@ impl ServerState {
             model: Some(summary.model.clone()),
             lease_epoch,
             state_uri: None,
+            project_repo_url,
+            project_branch,
             correlation_id: cid.to_string(),
         };
 
@@ -233,6 +245,7 @@ impl ServerState {
                     conversation_id: summary.id,
                     sandbox_id: Some(status.sandbox_id),
                     lease_epoch,
+                    turn_index: summary.turn_count,
                     correlation_id: cid.to_string(),
                     kind: HarnessEventKind::SandboxLifecycle {
                         state: status.state,
@@ -300,11 +313,20 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(healthz))
         .route("/api/v1/bootstrap", get(get_bootstrap))
+        .route("/api/v1/projects", get(list_projects).post(create_project))
+        .route(
+            "/api/v1/projects/{id}",
+            patch(update_project).delete(delete_project),
+        )
         .route(
             "/api/v1/conversations",
             get(list_conversations).post(create_conversation),
         )
         .route("/api/v1/conversations/{id}", get(get_conversation))
+        .route(
+            "/api/v1/conversations/{id}/diff",
+            get(get_conversation_diff),
+        )
         .route(
             "/api/v1/conversations/{id}/events",
             get(stream_conversation_events),
@@ -457,12 +479,159 @@ async fn get_bootstrap(State(state): State<ServerState>, headers: HeaderMap) -> 
         Ok(u) => u,
         Err(r) => return r,
     };
+    let projects = state
+        .store
+        .list_projects(&user.id)
+        .await
+        .unwrap_or_default();
 
     axum::Json(BootstrapResponse {
         user,
         deployment_name: state.config.deployment_name.clone(),
         contract_version: CONTRACT_VERSION.to_string(),
         harnesses: state.config.harnesses.clone(),
+        projects,
+    })
+    .into_response()
+}
+
+async fn list_projects(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let cid = correlation_id(&headers);
+    let user = match extract_verified_user(&state, &headers, &cid) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state.store.list_projects(&user.id).await {
+        Ok(list) => axum::Json(list).into_response(),
+        Err(e) => store_err_response(e, &cid),
+    }
+}
+
+async fn create_project(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    axum::Json(req): axum::Json<CreateProjectRequest>,
+) -> Response {
+    let cid = correlation_id(&headers);
+    let user = match extract_verified_user(&state, &headers, &cid) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if req.name.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(ErrorEnvelope::new(
+                FailureCategory::PolicyRefusal,
+                "invalid_project_name",
+                "Project name cannot be empty",
+                cid,
+                false,
+            )),
+        )
+            .into_response();
+    }
+    match state.store.create_project(&user.id, req).await {
+        Ok(p) => (StatusCode::CREATED, axum::Json(p)).into_response(),
+        Err(e) => store_err_response(e, &cid),
+    }
+}
+
+async fn update_project(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    axum::Json(req): axum::Json<UpdateProjectRequest>,
+) -> Response {
+    let cid = correlation_id(&headers);
+    let user = match extract_verified_user(&state, &headers, &cid) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state.store.update_project(id, &user.id, req).await {
+        Ok(p) => axum::Json(p).into_response(),
+        Err(e) => store_err_response(e, &cid),
+    }
+}
+
+async fn delete_project(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let cid = correlation_id(&headers);
+    let user = match extract_verified_user(&state, &headers, &cid) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state.store.delete_project(id, &user.id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => store_err_response(e, &cid),
+    }
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    #[serde(default)]
+    from: u32,
+    #[serde(default)]
+    to: Option<u32>,
+}
+
+async fn get_conversation_diff(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DiffQuery>,
+) -> Response {
+    let cid = correlation_id(&headers);
+    let user = match extract_verified_user(&state, &headers, &cid) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if let Err(e) = state
+        .store
+        .get_conversation_summary(id, Some(&user.id))
+        .await
+    {
+        return store_err_response(e, &cid);
+    }
+    let checkpoints = match state.store.list_checkpoints(id).await {
+        Ok(c) => c,
+        Err(e) => return store_err_response(e, &cid),
+    };
+
+    let latest_turn = checkpoints.iter().map(|c| c.turn_index).max().unwrap_or(0);
+    let to_turn = query.to.unwrap_or(latest_turn);
+    let from_turn = query.from.min(to_turn);
+
+    let mut files_changed = 0u32;
+    let mut insertions = 0u32;
+    let mut deletions = 0u32;
+    let mut diffs = Vec::new();
+
+    for cp in checkpoints
+        .into_iter()
+        .filter(|c| c.turn_index > from_turn && c.turn_index <= to_turn)
+    {
+        files_changed = files_changed.saturating_add(cp.files_changed);
+        insertions = insertions.saturating_add(cp.insertions);
+        deletions = deletions.saturating_add(cp.deletions);
+        if !cp.diff.trim().is_empty() {
+            diffs.push(format!(
+                "# Turn {} ({})\n{}",
+                cp.turn_index, cp.git_ref, cp.diff
+            ));
+        }
+    }
+
+    axum::Json(TurnRangeDiffResponse {
+        conversation_id: id,
+        from_turn,
+        to_turn,
+        files_changed,
+        insertions,
+        deletions,
+        diff: diffs.join("\n\n"),
     })
     .into_response()
 }
@@ -589,9 +758,12 @@ async fn create_conversation(
         .create_conversation(NewConversation {
             id: conv_id,
             user_id: user.id.clone(),
+            project_id: req.project_id,
             title,
             harness: req.harness,
             model,
+            effort: req.effort,
+            interaction_mode: req.interaction_mode,
             forked_from_conversation_id: None,
             fork_summary: None,
         })
@@ -607,6 +779,11 @@ async fn create_conversation(
         if auto_title {
             spawn_ai_title_task(state.clone(), conv_id, initial.clone());
         }
+        let turn_index = state
+            .store
+            .begin_turn(conv_id, req.effort, req.interaction_mode)
+            .await
+            .unwrap_or(1);
         if let Ok(ev) = state
             .store
             .append_event(
@@ -615,6 +792,7 @@ async fn create_conversation(
                     conversation_id: conv_id,
                     sandbox_id: None,
                     lease_epoch: 0,
+                    turn_index,
                     correlation_id: cid.clone(),
                     kind: HarnessEventKind::UserMessage {
                         text: initial.clone(),
@@ -633,6 +811,9 @@ async fn create_conversation(
             text: initial,
             attachments: vec![],
             instructions: state.config.org_instructions.clone(),
+            turn_index,
+            effort: req.effort,
+            interaction_mode: req.interaction_mode,
         };
         if let Err(env) = state
             .ensure_or_dispatch_control(&summary, control, &cid)
@@ -755,6 +936,15 @@ async fn send_message(
         Err(e) => return store_err_response(e, &cid),
     };
 
+    let turn_index = match state
+        .store
+        .begin_turn(id, req.effort, req.interaction_mode)
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => return store_err_response(e, &cid),
+    };
+
     let ev = match state
         .store
         .append_event(
@@ -763,6 +953,7 @@ async fn send_message(
                 conversation_id: id,
                 sandbox_id: summary.active_sandbox_id,
                 lease_epoch: summary.lease_epoch,
+                turn_index,
                 correlation_id: cid.clone(),
                 kind: HarnessEventKind::UserMessage {
                     text: req.text.clone(),
@@ -783,6 +974,9 @@ async fn send_message(
         text: req.text,
         attachments: req.attachments,
         instructions: state.config.org_instructions.clone(),
+        turn_index,
+        effort: req.effort.or(summary.effort),
+        interaction_mode: req.interaction_mode.or(summary.interaction_mode),
     };
 
     if let Err(env) = state
@@ -833,6 +1027,7 @@ async fn answer_prompt(
                 conversation_id: id,
                 sandbox_id: summary.active_sandbox_id,
                 lease_epoch: summary.lease_epoch,
+                turn_index: summary.turn_count,
                 correlation_id: cid.clone(),
                 kind: HarnessEventKind::UserInputResolved {
                     prompt_id,
@@ -966,14 +1161,19 @@ async fn fork_conversation(
     let model = state.resolve_model(req.target_harness, req.target_model);
     let new_id = Uuid::new_v4();
 
+    let effort = req.effort.or(detail.summary.effort);
+    let interaction_mode = req.interaction_mode.or(detail.summary.interaction_mode);
     let created = match state
         .store
         .create_conversation(NewConversation {
             id: new_id,
             user_id: user.id.clone(),
+            project_id: detail.summary.project_id,
             title: new_title,
             harness: req.target_harness,
             model,
+            effort,
+            interaction_mode,
             forked_from_conversation_id: Some(id),
             fork_summary: Some(fork_summary.clone()),
         })
@@ -1000,6 +1200,7 @@ async fn fork_conversation(
                 conversation_id: new_id,
                 sandbox_id: None,
                 lease_epoch: 0,
+                turn_index: 0,
                 correlation_id: cid.clone(),
                 kind: HarnessEventKind::SandboxLifecycle {
                     state: SandboxState::Absent,
@@ -1018,6 +1219,11 @@ async fn fork_conversation(
     if let Some(initial) = req.initial_message
         && !initial.trim().is_empty()
     {
+        let turn_index = state
+            .store
+            .begin_turn(new_id, effort, interaction_mode)
+            .await
+            .unwrap_or(1);
         if let Ok(ev) = state
             .store
             .append_event(
@@ -1026,6 +1232,7 @@ async fn fork_conversation(
                     conversation_id: new_id,
                     sandbox_id: None,
                     lease_epoch: 0,
+                    turn_index,
                     correlation_id: cid.clone(),
                     kind: HarnessEventKind::UserMessage {
                         text: initial.clone(),
@@ -1044,6 +1251,9 @@ async fn fork_conversation(
             text: initial,
             attachments: vec![],
             instructions,
+            turn_index,
+            effort,
+            interaction_mode,
         };
         if let Err(env) = state
             .ensure_or_dispatch_control(&created, control, &cid)
@@ -1221,6 +1431,7 @@ async fn ingest_sandbox_events(
                     conversation_id,
                     sandbox_id: Some(sandbox_id),
                     lease_epoch: header_epoch,
+                    turn_index: item.turn_index,
                     correlation_id: item.correlation_id,
                     kind: item.kind,
                 },
@@ -1295,6 +1506,7 @@ async fn handle_sandbox_lifecycle(
                 conversation_id: notif.conversation_id,
                 sandbox_id: Some(notif.sandbox_id),
                 lease_epoch: notif.lease_epoch,
+                turn_index: 0,
                 correlation_id: cid.clone(),
                 kind: HarnessEventKind::SandboxLifecycle {
                     state: notif.state,

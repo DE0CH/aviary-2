@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   ChevronDown,
+  ChevronRight,
+  FolderGit2,
+  FolderPlus,
   GitFork,
   LogOut,
   PanelRight,
@@ -11,30 +14,61 @@ import {
   Shield,
   Square,
   TerminalSquare,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { api, subscribeConversationEvents, type AuthMeResponse } from './api';
 import type { BootstrapResponse } from './contracts/BootstrapResponse';
 import type { CapturedEvent } from './contracts/CapturedEvent';
 import type { ConversationDetail } from './contracts/ConversationDetail';
 import type { ConversationSummary } from './contracts/ConversationSummary';
+import type { EffortLevel } from './contracts/EffortLevel';
 import type { HarnessKind } from './contracts/HarnessKind';
+import type { InteractionMode } from './contracts/InteractionMode';
+import type { Project } from './contracts/Project';
 import type { SearchHit } from './contracts/SearchHit';
 import { EventTimeline } from './components/EventTimeline';
 import { InspectorDrawer, type InspectorTab } from './components/InspectorDrawer';
 import { HarnessBadge, SandboxLed, SandboxStatePill } from './components/StatusBadges';
 
+const EFFORT_OPTIONS: Array<{ value: EffortLevel; label: string }> = [
+  { value: 'low', label: 'Effort: Low' },
+  { value: 'medium', label: 'Effort: Med' },
+  { value: 'high', label: 'Effort: High' },
+  { value: 'xhigh', label: 'Effort: XHigh' },
+];
+
+const MODE_OPTIONS: Array<{ value: InteractionMode; label: string }> = [
+  { value: 'auto', label: 'Mode: Auto' },
+  { value: 'plan', label: 'Mode: Plan' },
+  { value: 'accept_edits', label: 'Mode: Accept Edits' },
+];
+
 export function App() {
   const [auth, setAuth] = useState<AuthMeResponse | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('telemetry');
+  const [selectedDiffTurn, setSelectedDiffTurn] = useState<number | null>(null);
 
-  // Inline bottom composer harness + model picker (works for new sessions AND mid-session harness switching!)
+  // Inline new project creator (no modal)
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [newProjName, setNewProjName] = useState('');
+  const [newProjRepo, setNewProjRepo] = useState('');
+  const [newProjBranch, setNewProjBranch] = useState('main');
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+
+  // Inline bottom composer harness + model + effort + mode picker
   const [selectedHarness, setSelectedHarness] = useState<HarnessKind>('claude_code');
   const [selectedModel, setSelectedModel] = useState<string>('');
+  const [selectedEffort, setSelectedEffort] = useState<EffortLevel>('high');
+  const [selectedMode, setSelectedMode] = useState<InteractionMode>('auto');
   const [composer, setComposer] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -54,11 +88,19 @@ export function App() {
     return list;
   }, []);
 
+  const refreshProjects = useCallback(async () => {
+    const list = await api.listProjects();
+    setProjects(list);
+    return list;
+  }, []);
+
   const loadConversation = useCallback(async (id: string) => {
     const d = await api.getConversation(id);
     setDetail(d);
     setSelectedHarness(d.summary.harness);
     setSelectedModel(d.summary.model);
+    if (d.summary.effort) setSelectedEffort(d.summary.effort);
+    if (d.summary.interaction_mode) setSelectedMode(d.summary.interaction_mode);
     return d;
   }, []);
 
@@ -69,10 +111,15 @@ export function App() {
       if (!mounted) return;
       setAuth(me);
       if (me.authenticated) {
-        const [boot, list] = await Promise.all([api.bootstrap(), api.listConversations()]);
+        const [boot, list, projs] = await Promise.all([
+          api.bootstrap(),
+          api.listConversations(),
+          api.listProjects(),
+        ]);
         if (!mounted) return;
         setBootstrap(boot);
         setConversations(list);
+        setProjects(projs);
         if (boot.harnesses.length > 0) {
           setSelectedHarness(boot.harnesses[0].kind);
           setSelectedModel(boot.harnesses[0].default_model);
@@ -110,6 +157,9 @@ export function App() {
             nextSummary.sandbox_state = ev.kind.state;
             if (ev.sandbox_id) nextSummary.active_sandbox_id = ev.sandbox_id;
           }
+          if (ev.turn_index > nextSummary.turn_count) {
+            nextSummary.turn_count = ev.turn_index;
+          }
           const nextFiles = [...prev.files];
           if (ev.kind.type === 'artifact_produced') {
             nextFiles.push({
@@ -119,6 +169,20 @@ export function App() {
               content_type: ev.kind.content_type,
               size_bytes: ev.kind.size_bytes,
               sha256: ev.kind.sha256,
+              created_at: ev.created_at,
+            });
+          }
+          const nextCheckpoints = [...prev.checkpoints];
+          if (ev.kind.type === 'checkpoint_created') {
+            nextCheckpoints.push({
+              id: ev.id,
+              conversation_id: ev.conversation_id,
+              turn_index: ev.kind.turn_index,
+              git_ref: ev.kind.git_ref,
+              files_changed: ev.kind.files_changed,
+              insertions: ev.kind.insertions,
+              deletions: ev.kind.deletions,
+              diff: ev.kind.diff,
               created_at: ev.created_at,
             });
           }
@@ -152,6 +216,7 @@ export function App() {
             events: [...prev.events, ev],
             files: nextFiles,
             pending_prompts: nextPrompts,
+            checkpoints: nextCheckpoints,
           };
         });
         void refreshConversations();
@@ -189,11 +254,42 @@ export function App() {
     }
   };
 
-  const handleStartNewDraft = () => {
+  const handleStartNewDraft = (projectId: string | null = null) => {
     setSelectedId(null);
     setDetail(null);
+    setDraftProjectId(projectId);
+    setSelectedDiffTurn(null);
     setComposer('');
     setTimeout(() => composerRef.current?.focus(), 0);
+  };
+
+  const handleCreateProject = async () => {
+    const name = newProjName.trim();
+    if (!name || creatingProject) return;
+    setCreatingProject(true);
+    try {
+      const created = await api.createProject({
+        name,
+        repo_url: newProjRepo.trim() || null,
+        default_branch: newProjBranch.trim() || 'main',
+        scripts: [],
+        default_model_selection: null,
+      });
+      await refreshProjects();
+      setNewProjName('');
+      setNewProjRepo('');
+      setNewProjBranch('main');
+      setShowNewProject(false);
+      handleStartNewDraft(created.id);
+    } finally {
+      setCreatingProject(false);
+    }
+  };
+
+  const handleDeleteProject = async (projectId: string) => {
+    await api.deleteProject(projectId);
+    if (draftProjectId === projectId) setDraftProjectId(null);
+    await Promise.all([refreshProjects(), refreshConversations()]);
   };
 
   const isSwitchingHarness = Boolean(detail && selectedHarness !== detail.summary.harness);
@@ -205,32 +301,39 @@ export function App() {
     setSending(true);
     try {
       if (!selectedId || !detail) {
-        // Instant new session — AI automatically generates the title from this first message!
         const created = await api.createConversation({
+          project_id: draftProjectId,
           title: null,
           harness: selectedHarness,
           model: selectedModel || null,
+          effort: selectedEffort,
+          interaction_mode: selectedMode,
           initial_message: text,
         });
         await refreshConversations();
         setSelectedId(created.id);
-        // Refresh once more shortly after so the async AI title upgrade appears in the rail
         setTimeout(() => {
           void refreshConversations();
           void loadConversation(created.id);
         }, 2500);
       } else if (selectedHarness !== detail.summary.harness) {
-        // Seamless mid-conversation harness switch: forks with full context summary & delivers prompt immediately
         const forked = await api.forkConversation(detail.summary.id, {
           target_harness: selectedHarness,
           target_model: selectedModel || null,
+          effort: selectedEffort,
+          interaction_mode: selectedMode,
           title: null,
           initial_message: text,
         });
         await refreshConversations();
         setSelectedId(forked.id);
       } else {
-        await api.sendMessage(selectedId, { text, attachments: [] });
+        await api.sendMessage(selectedId, {
+          text,
+          attachments: [],
+          effort: selectedEffort,
+          interaction_mode: selectedMode,
+        });
         await loadConversation(selectedId);
         await refreshConversations();
       }
@@ -272,6 +375,13 @@ export function App() {
     );
   }
 
+  const activeDraftProject = draftProjectId
+    ? projects.find((p) => p.id === draftProjectId) ?? null
+    : null;
+  const activeConversationProject = detail?.summary.project_id
+    ? projects.find((p) => p.id === detail.summary.project_id) ?? null
+    : null;
+
   const latestBootMs = detail
     ? [...detail.events]
         .reverse()
@@ -284,6 +394,44 @@ export function App() {
       ? Number(latestBootMs.kind.boot_ms)
       : null;
 
+  const projectIds = new Set(projects.map((p) => p.id));
+  const unassignedConversations = conversations.filter(
+    (c) => !c.project_id || !projectIds.has(c.project_id),
+  );
+
+  const renderConversationRow = (c: ConversationSummary) => (
+    <button
+      key={c.id}
+      type="button"
+      onClick={() => {
+        setSelectedDiffTurn(null);
+        setSelectedId(c.id);
+      }}
+      className={`flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition ${
+        selectedId === c.id
+          ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
+          : 'border-transparent text-zinc-400 hover:bg-zinc-900/50 hover:text-zinc-200'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <SandboxLed state={c.sandbox_state} />
+          <span className="truncate text-xs font-medium">{c.title}</span>
+        </div>
+        {c.pending_prompt_count > 0 && (
+          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+            <Bell className="h-2.5 w-2.5" />
+            {c.pending_prompt_count}
+          </span>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-1.5">
+        <HarnessBadge harness={c.harness} compact />
+        <span className="truncate font-mono text-[10px] text-zinc-500">{c.model}</span>
+      </div>
+    </button>
+  );
+
   const composerBox = (
     <div className="mx-auto w-full max-w-4xl">
       {isSwitchingHarness && (
@@ -294,6 +442,23 @@ export function App() {
             <strong>{activeHarnessMeta?.display_name ?? selectedHarness}</strong> — your next
             message will continue cleanly in a forked thread seeded with prior context &amp; files.
           </span>
+        </div>
+      )}
+
+      {!detail && activeDraftProject && (
+        <div className="mb-2 inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-zinc-300">
+          <FolderGit2 className="h-3.5 w-3.5 text-cyan-400" />
+          <span>Project: {activeDraftProject.name}</span>
+          {activeDraftProject.repo_url && (
+            <span className="text-zinc-500">({activeDraftProject.default_branch})</span>
+          )}
+          <button
+            type="button"
+            onClick={() => setDraftProjectId(null)}
+            className="ml-1 text-zinc-500 hover:text-zinc-200"
+          >
+            <X className="h-3 w-3" />
+          </button>
         </div>
       )}
 
@@ -317,16 +482,16 @@ export function App() {
           className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none"
         />
 
-        {/* Bottom inline Harness + Model dropdown bar */}
+        {/* Bottom inline Harness + Model + Effort + Mode dropdown bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 px-3 py-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {/* Harness Dropdown */}
             <div className="relative">
               <select
                 aria-label="Select harness"
                 value={selectedHarness}
                 onChange={(e) => handleHarnessPick(e.target.value as HarnessKind)}
-                className="appearance-none rounded-lg border border-zinc-700/80 bg-zinc-950 py-1 pr-7 pl-2.5 font-mono text-xs font-medium text-zinc-200 transition hover:border-zinc-600 focus:border-cyan-500/60 focus:outline-none"
+                className="appearance-none rounded-lg border border-zinc-700/80 bg-zinc-950 py-1 pr-6 pl-2.5 font-mono text-[11px] font-medium text-zinc-200 transition hover:border-zinc-600 focus:border-cyan-500/60 focus:outline-none"
               >
                 {harnesses.map((h) => (
                   <option key={h.kind} value={h.kind}>
@@ -334,7 +499,7 @@ export function App() {
                   </option>
                 ))}
               </select>
-              <ChevronDown className="pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-1.5 h-3 w-3 -translate-y-1/2 text-zinc-400" />
             </div>
 
             {/* Model Dropdown */}
@@ -344,7 +509,7 @@ export function App() {
                   aria-label="Select model"
                   value={selectedModel || activeHarnessMeta.default_model}
                   onChange={(e) => setSelectedModel(e.target.value)}
-                  className="max-w-[230px] appearance-none truncate rounded-lg border border-zinc-800 bg-zinc-950 py-1 pr-7 pl-2.5 font-mono text-xs text-zinc-300 transition hover:border-zinc-700 focus:border-cyan-500/60 focus:outline-none"
+                  className="max-w-[210px] appearance-none truncate rounded-lg border border-zinc-800 bg-zinc-950 py-1 pr-6 pl-2.5 font-mono text-[11px] text-zinc-300 transition hover:border-zinc-700 focus:border-cyan-500/60 focus:outline-none"
                 >
                   {activeHarnessMeta.models.map((m) => (
                     <option key={m} value={m}>
@@ -352,9 +517,43 @@ export function App() {
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                <ChevronDown className="pointer-events-none absolute top-1/2 right-1.5 h-3 w-3 -translate-y-1/2 text-zinc-500" />
               </div>
             )}
+
+            {/* Effort Dropdown */}
+            <div className="relative">
+              <select
+                aria-label="Select effort level"
+                value={selectedEffort}
+                onChange={(e) => setSelectedEffort(e.target.value as EffortLevel)}
+                className="appearance-none rounded-lg border border-zinc-800 bg-zinc-950 py-1 pr-6 pl-2 font-mono text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 focus:border-cyan-500/60 focus:outline-none"
+              >
+                {EFFORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-1.5 h-3 w-3 -translate-y-1/2 text-zinc-500" />
+            </div>
+
+            {/* Interaction Mode Dropdown */}
+            <div className="relative">
+              <select
+                aria-label="Select interaction mode"
+                value={selectedMode}
+                onChange={(e) => setSelectedMode(e.target.value as InteractionMode)}
+                className="appearance-none rounded-lg border border-zinc-800 bg-zinc-950 py-1 pr-6 pl-2 font-mono text-[11px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200 focus:border-cyan-500/60 focus:outline-none"
+              >
+                {MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-1.5 h-3 w-3 -translate-y-1/2 text-zinc-500" />
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -484,55 +683,143 @@ export function App() {
 
       {/* Main 3-Pane IDE Mission Control Body */}
       <div className="flex min-h-0 flex-1">
-        {/* Left Conversation Rail */}
-        <aside className="flex w-68 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
-          <div className="p-3">
+        {/* Left Projects & Threads Rail */}
+        <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
+          <div className="flex items-center gap-1.5 p-3">
             <button
               type="button"
-              onClick={handleStartNewDraft}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-400"
+              onClick={() => handleStartNewDraft(null)}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-cyan-500 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-400"
             >
               <Plus className="h-4 w-4" />
-              New Conversation
+              New Thread
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewProject((v) => !v)}
+              title="New Project"
+              className={`rounded-lg border p-2 transition ${
+                showNewProject
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+              }`}
+            >
+              <FolderPlus className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto px-2 pb-3">
-            {conversations.length === 0 ? (
-              <div className="px-3 py-6 text-center text-xs text-zinc-500">
-                No conversations yet. Type a prompt on the right to start one.
+          {showNewProject && (
+            <div className="mx-3 mb-3 space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5">
+              <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                New Project
               </div>
-            ) : (
-              conversations.map((c) => (
+              <input
+                type="text"
+                value={newProjName}
+                onChange={(e) => setNewProjName(e.target.value)}
+                placeholder="Project name (e.g. aviary-2)"
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 focus:border-cyan-500/50 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newProjRepo}
+                onChange={(e) => setNewProjRepo(e.target.value)}
+                placeholder="Git repo URL (optional)"
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 placeholder-zinc-600 focus:border-cyan-500/50 focus:outline-none"
+              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newProjBranch}
+                  onChange={(e) => setNewProjBranch(e.target.value)}
+                  placeholder="main"
+                  className="w-24 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-300 focus:border-cyan-500/50 focus:outline-none"
+                />
                 <button
-                  key={c.id}
                   type="button"
-                  onClick={() => setSelectedId(c.id)}
-                  className={`flex w-full flex-col gap-1.5 rounded-lg border px-2.5 py-2 text-left transition ${
-                    selectedId === c.id
-                      ? 'border-zinc-700 bg-zinc-900 text-zinc-100'
-                      : 'border-transparent text-zinc-400 hover:bg-zinc-900/50 hover:text-zinc-200'
-                  }`}
+                  disabled={creatingProject || !newProjName.trim()}
+                  onClick={() => void handleCreateProject()}
+                  className="flex-1 rounded-md bg-cyan-500 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-400 disabled:opacity-40"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <SandboxLed state={c.sandbox_state} />
-                      <span className="truncate text-xs font-medium">{c.title}</span>
-                    </div>
-                    {c.pending_prompt_count > 0 && (
-                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                        <Bell className="h-2.5 w-2.5" />
-                        {c.pending_prompt_count}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <HarnessBadge harness={c.harness} compact />
-                    <span className="truncate font-mono text-[10px] text-zinc-500">{c.model}</span>
-                  </div>
+                  {creatingProject ? 'Creating…' : 'Create'}
                 </button>
-              ))
-            )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex-1 space-y-3 overflow-y-auto px-2 pb-3">
+            {/* Project-grouped threads */}
+            {projects.map((proj) => {
+              const projConvs = conversations.filter((c) => c.project_id === proj.id);
+              const collapsed = Boolean(collapsedProjects[proj.id]);
+              return (
+                <div key={proj.id} className="space-y-1">
+                  <div className="group flex items-center justify-between px-1.5 py-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedProjects((prev) => ({ ...prev, [proj.id]: !collapsed }))
+                      }
+                      className="flex min-w-0 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-300 hover:text-zinc-100"
+                    >
+                      {collapsed ? (
+                        <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" />
+                      )}
+                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-cyan-400/90" />
+                      <span className="truncate">{proj.name}</span>
+                      <span className="font-mono text-[10px] font-normal text-zinc-600">
+                        {projConvs.length}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => handleStartNewDraft(proj.id)}
+                        title={`New thread in ${proj.name}`}
+                        className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-cyan-300"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProject(proj.id)}
+                        title={`Delete ${proj.name}`}
+                        className="rounded p-0.5 text-zinc-600 hover:bg-zinc-800 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {!collapsed && (
+                    <div className="space-y-1 pl-2">
+                      {projConvs.length === 0 ? (
+                        <div className="px-2.5 py-1 text-[11px] text-zinc-600">No threads yet</div>
+                      ) : (
+                        projConvs.map(renderConversationRow)
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Unassigned threads */}
+            <div className="space-y-1">
+              {projects.length > 0 && (
+                <div className="px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-zinc-600">
+                  General
+                </div>
+              )}
+              {unassignedConversations.length === 0 && projects.length === 0 ? (
+                <div className="px-3 py-6 text-center text-xs text-zinc-500">
+                  No conversations yet. Type a prompt on the right to start one.
+                </div>
+              ) : (
+                unassignedConversations.map(renderConversationRow)
+              )}
+            </div>
           </div>
         </aside>
 
@@ -543,6 +830,12 @@ export function App() {
               {/* Conversation Header */}
               <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-950/70 px-5">
                 <div className="flex min-w-0 items-center gap-2.5">
+                  {activeConversationProject && (
+                    <span className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                      <FolderGit2 className="h-3 w-3" />
+                      {activeConversationProject.name}
+                    </span>
+                  )}
                   <h2 className="truncate text-sm font-semibold text-zinc-100">
                     {detail.summary.title}
                   </h2>
@@ -568,6 +861,11 @@ export function App() {
                     setShowInspector(true);
                     setInspectorTab('files');
                   }}
+                  onSelectDiffTurn={(turnIndex) => {
+                    setSelectedDiffTurn(turnIndex);
+                    setShowInspector(true);
+                    setInspectorTab('diffs');
+                  }}
                 />
                 <div ref={threadEndRef} />
               </div>
@@ -586,8 +884,8 @@ export function App() {
                   What are we building?
                 </h2>
                 <p className="mt-1 text-xs text-zinc-500">
-                  Pick your harness &amp; model below — title is auto-generated on send, and an
-                  isolated EC2 sandbox boots on demand.
+                  Pick your harness, model, effort &amp; mode below — title is auto-generated on
+                  send, and an isolated EC2 sandbox boots on demand.
                 </p>
               </div>
               {composerBox}
@@ -601,6 +899,8 @@ export function App() {
             detail={detail}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
+            selectedDiffTurn={selectedDiffTurn}
+            onSelectDiffTurn={setSelectedDiffTurn}
             onStopSandbox={async () => {
               if (!detail) return;
               await api.stopSandbox(detail.summary.id);
