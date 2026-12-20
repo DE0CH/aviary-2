@@ -24,13 +24,29 @@ spec:
         - podSelector:
             matchLabels:
               app: aviary-orchestrator
-        # aviary-gateway runs with hostNetwork: true on the Talos worker private network (10.0.1.0/24)
-        # so Cilium classifies its cross-node traffic as remote-node / host IP rather than pod labels.
-        - ipBlock:
-            cidr: 10.0.1.0/24
       ports:
         - protocol: TCP
           port: 8081
+---
+# aviary-gateway runs with hostNetwork: true on worker-1 so Cilium classifies its
+# cross-node traffic as `remote-node` / `host` rather than pod labels.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aviary-server-allow-gateway-hostnet
+  namespace: aviary
+spec:
+  endpointSelector:
+    matchLabels:
+      app: aviary-server
+  ingress:
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
