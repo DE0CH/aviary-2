@@ -15,6 +15,7 @@ import type { UserProfile } from './contracts/UserProfile';
 export interface AuthMeResponse {
   authenticated: boolean;
   oauth_configured: boolean;
+  auth_provider?: string;
   user: UserProfile | null;
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prompt securely for GitHub OAuth + Model API keys, auto-generate internal Aviary 2
+"""Prompt securely for Cloudflare Access + OpenRouter API key, auto-generate internal Aviary 2
 shared secrets, and wire them directly into Cloudflare Worker secrets and Talos K8s Secrets.
 Zero secrets are ever written to Git."""
 
@@ -39,11 +39,11 @@ def load_env_file(path: Path, env: dict[str, str]) -> None:
 
 
 def main() -> int:
-    print("Aviary 2 — App & Model Secrets Setup (Cloudflare Edge + Talos K8s)")
-    print("Leave any optional key blank to skip it for now.\n")
+    print("Aviary 2 — Cloudflare Access & OpenRouter Secrets Setup")
+    print("Auto-generates internal service auth secrets and pushes directly to Cloudflare + Talos K8s.\n")
 
-    gh_client_id = input("GitHub OAuth Client ID (callback: https://aviary.deyaochen.com/auth/callback): ").strip()
-    gh_client_secret = getpass.getpass("GitHub OAuth Client Secret: ").strip() if gh_client_id else ""
+    cf_team_domain = input("Cloudflare Access Team Domain (e.g. yourteam.cloudflareaccess.com): ").strip()
+    cf_aud = input("Cloudflare Access Application AUD tag: ").strip()
     openrouter_key = getpass.getpass("OpenRouter API Key (for Claude Code, optional): ").strip()
 
     config_dir = Path.home() / ".config" / "aviary-2"
@@ -79,13 +79,13 @@ def main() -> int:
     if env.get("CLOUDFLARE_API_TOKEN"):
         print("\nPushing secrets to Cloudflare Worker (aviary-2-edge)...")
         cf_secrets = {
-            "SESSION_SIGNING_SECRET": shared["AVIARY_SESSION_SIGNING_SECRET"],
             "AVIARY_EDGE_AUTH_SECRET": shared["AVIARY_EDGE_AUTH_SECRET"],
             "AVIARY_INTERNAL_AUTH_SECRET": shared["AVIARY_INTERNAL_AUTH_SECRET"],
         }
-        if gh_client_id and gh_client_secret:
-            cf_secrets["GITHUB_OAUTH_CLIENT_ID"] = gh_client_id
-            cf_secrets["GITHUB_OAUTH_CLIENT_SECRET"] = gh_client_secret
+        if cf_team_domain:
+            cf_secrets["CF_ACCESS_TEAM_DOMAIN"] = cf_team_domain
+        if cf_aud:
+            cf_secrets["CF_ACCESS_AUD"] = cf_aud
 
         worker_dir = Path("/home/admin/aviary-2/edge-cloudflare")
         for name, val in cf_secrets.items():
@@ -119,8 +119,6 @@ def main() -> int:
             f"--from-literal=AVIARY_GATEWAY_AUTH_SECRET={shared['AVIARY_GATEWAY_AUTH_SECRET']}",
             f"--from-literal=AVIARY_INTERNAL_AUTH_SECRET={shared['AVIARY_INTERNAL_AUTH_SECRET']}",
             f"--from-literal=AVIARY_SESSION_SIGNING_SECRET={shared['AVIARY_SESSION_SIGNING_SECRET']}",
-            f"--from-literal=GITHUB_OAUTH_CLIENT_ID={gh_client_id}",
-            f"--from-literal=GITHUB_OAUTH_CLIENT_SECRET={gh_client_secret}",
             "--dry-run=client", "-o", "yaml",
         ]
         yaml_out = subprocess.check_output(runtime_cmd, text=True, env=env)
@@ -133,6 +131,26 @@ def main() -> int:
         ]
         model_yaml = subprocess.check_output(model_cmd, text=True, env=env)
         run_checked(["kubectl", "apply", "-f", "-"], input_text=model_yaml, env=env)
+
+        # Ensure placeholder aviary-aws-orchestrator exists until AWS OpenTofu populates real keys
+        aws_check = subprocess.run(
+            ["kubectl", "-n", "aviary", "get", "secret", "aviary-aws-orchestrator"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if aws_check.returncode != 0:
+            aws_placeholder = subprocess.check_output(
+                [
+                    "kubectl", "-n", "aviary", "create", "secret", "generic", "aviary-aws-orchestrator",
+                    "--from-literal=AVIARY_COMPUTE_BACKEND=local",
+                    "--dry-run=client", "-o", "yaml",
+                ],
+                text=True,
+                env=env,
+            )
+            run_checked(["kubectl", "apply", "-f", "-"], input_text=aws_placeholder, env=env)
 
         print("Secrets applied to Talos K8s cleanly!")
     else:

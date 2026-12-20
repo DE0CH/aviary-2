@@ -5,7 +5,7 @@
  *
  * Strictly obeys the Thin-Edge rule:
  * - Serves the static Mission Control React SPA globally close to users
- * - Terminates GitHub OAuth with HMAC-SHA256 HttpOnly Secure cookies
+ * - Terminates end-user auth via Cloudflare Access (`Cf-Access-Jwt-Assertion` RS256 JWKS verification)
  * - Caches lightweight bootstrap reads for 5 seconds at the edge
  * - Strips untrusted `x-aviary-*` headers, stamps verified user identity, and
  *   streams canonical API + SSE traffic straight through to `aviary-server`
@@ -17,10 +17,8 @@ export interface Env {
   PUBLIC_BASE_URL: string;
   ORIGIN_SERVER_URL: string;
   ORIGIN_ORCHESTRATOR_URL?: string;
-  ALLOWED_GITHUB_LOGINS?: string;
-  GITHUB_OAUTH_CLIENT_ID: string;
-  GITHUB_OAUTH_CLIENT_SECRET: string;
-  SESSION_SIGNING_SECRET: string;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   AVIARY_EDGE_AUTH_SECRET: string;
   AVIARY_INTERNAL_AUTH_SECRET?: string;
 }
@@ -31,18 +29,23 @@ interface UserProfile {
   avatar_url: string | null;
 }
 
-interface SessionPayload extends UserProfile {
+interface AccessJwtClaims {
+  aud: string[] | string;
+  email?: string;
+  sub?: string;
   exp: number;
+  iss?: string;
 }
 
-const SESSION_COOKIE = 'aviary_session';
-const encoder = new TextEncoder();
-
-function base64UrlEncode(bytes: Uint8Array): string {
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+interface JwkCertsResponse {
+  keys: Array<JsonWebKey & { kid?: string; alg?: string }>;
 }
+
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+
+// In-isolate JWKS cache for Cloudflare Access public signing keys
+let cachedJwks: { fetchedAt: number; keys: Map<string, CryptoKey> } | null = null;
 
 function base64UrlDecode(str: string): Uint8Array {
   const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
@@ -53,49 +56,78 @@ function base64UrlDecode(str: string): Uint8Array {
   return out;
 }
 
-async function hmacKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify'],
-  );
+async function getAccessPublicKey(teamDomain: string, kid: string): Promise<CryptoKey | null> {
+  const now = Date.now();
+  if (cachedJwks && now - cachedJwks.fetchedAt < 300_000) {
+    const hit = cachedJwks.keys.get(kid);
+    if (hit) return hit;
+  }
+
+  const host = teamDomain.replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const resp = await fetch(`https://${host}/cdn-cgi/access/certs`);
+  if (!resp.ok) return null;
+  const body = (await resp.json()) as JwkCertsResponse;
+  const map = new Map<string, CryptoKey>();
+  for (const jwk of body.keys ?? []) {
+    if (!jwk.kid) continue;
+    try {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify'],
+      );
+      map.set(jwk.kid, key);
+    } catch {
+      // skip non-RSA keys
+    }
+  }
+  cachedJwks = { fetchedAt: now, keys: map };
+  return map.get(kid) ?? null;
 }
 
-async function signSession(user: UserProfile, secret: string): Promise<string> {
-  const payload: SessionPayload = {
-    ...user,
-    exp: Math.floor(Date.now() / 1000) + 86400 * 7,
-  };
-  const encoded = base64UrlEncode(encoder.encode(JSON.stringify(payload)));
-  const key = await hmacKey(secret);
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(encoded)));
-  return `${encoded}.${base64UrlEncode(sig)}`;
-}
-
-async function verifySession(raw: string, secret: string): Promise<UserProfile | null> {
-  const dot = raw.indexOf('.');
-  if (dot <= 0) return null;
-  const encoded = raw.slice(0, dot);
-  const sigB64 = raw.slice(dot + 1);
+async function verifyCloudflareAccessJwt(
+  jwt: string,
+  teamDomain: string,
+  expectedAud: string,
+): Promise<UserProfile | null> {
+  const parts = jwt.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
   try {
-    const key = await hmacKey(secret);
-    const ok = await crypto.subtle.verify(
-      'HMAC',
+    const header = JSON.parse(textDecoder.decode(base64UrlDecode(headerB64))) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const key = await getAccessPublicKey(teamDomain, header.kid);
+    if (!key) return null;
+
+    const valid = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
       key,
       base64UrlDecode(sigB64),
-      encoder.encode(encoded),
+      textEncoder.encode(`${headerB64}.${payloadB64}`),
     );
-    if (!ok) return null;
-    const payload = JSON.parse(
-      new TextDecoder().decode(base64UrlDecode(encoded)),
-    ) as SessionPayload;
-    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    if (!valid) return null;
+
+    const claims = JSON.parse(
+      textDecoder.decode(base64UrlDecode(payloadB64)),
+    ) as AccessJwtClaims;
+
+    if (claims.exp < Math.floor(Date.now() / 1000)) return null;
+
+    const audList = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (!audList.includes(expectedAud)) return null;
+
+    const email = claims.email ?? claims.sub ?? 'user';
+    const login = email.includes('@') ? email.split('@')[0] : email;
     return {
-      id: payload.id,
-      login: payload.login,
-      avatar_url: payload.avatar_url ?? null,
+      id: `cf:${claims.sub ?? email}`,
+      login,
+      avatar_url: null,
     };
   } catch {
     return null;
@@ -103,16 +135,13 @@ async function verifySession(raw: string, secret: string): Promise<UserProfile |
 }
 
 async function resolveUser(request: Request, env: Env): Promise<UserProfile | null> {
-  const cookieHeader = request.headers.get('cookie');
-  if (!cookieHeader) return null;
-  for (const part of cookieHeader.split(';')) {
-    const trimmed = part.trim();
-    if (trimmed.startsWith(`${SESSION_COOKIE}=`)) {
-      const raw = trimmed.slice(SESSION_COOKIE.length + 1);
-      const user = await verifySession(raw, env.SESSION_SIGNING_SECRET);
-      if (user) return user;
-    }
+  const jwt = request.headers.get('cf-access-jwt-assertion');
+  if (!jwt) return null;
+
+  if (env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD) {
+    return verifyCloudflareAccessJwt(jwt, env.CF_ACCESS_TEAM_DOMAIN, env.CF_ACCESS_AUD);
   }
+
   return null;
 }
 
@@ -139,102 +168,19 @@ export default {
       const user = await resolveUser(request, env);
       return jsonResponse({
         authenticated: user !== null,
-        oauth_configured: Boolean(env.GITHUB_OAUTH_CLIENT_ID),
+        oauth_configured: Boolean(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD),
+        auth_provider: 'cloudflare_access',
         user,
       });
     }
 
     if (url.pathname === '/auth/login' && request.method === 'GET') {
-      if (!env.GITHUB_OAUTH_CLIENT_ID) {
-        return new Response('GitHub OAuth is not configured', { status: 503 });
-      }
-      const redirectUri = `${env.PUBLIC_BASE_URL.replace(/\/$/, '')}/auth/callback`;
-      const state = crypto.randomUUID();
-      const ghUrl =
-        `https://github.com/login/oauth/authorize` +
-        `?client_id=${encodeURIComponent(env.GITHUB_OAUTH_CLIENT_ID)}` +
-        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-        `&scope=read:user` +
-        `&state=${encodeURIComponent(state)}`;
-      return Response.redirect(ghUrl, 302);
-    }
-
-    if (url.pathname === '/auth/callback' && request.method === 'GET') {
-      const code = url.searchParams.get('code');
-      if (!code) return new Response('Missing OAuth code', { status: 400 });
-
-      const tokenResp = await fetch('https://github.com/login/oauth/access_token', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': 'aviary-2-edge-cloudflare/0.1',
-        },
-        body: new URLSearchParams({
-          client_id: env.GITHUB_OAUTH_CLIENT_ID,
-          client_secret: env.GITHUB_OAUTH_CLIENT_SECRET,
-          code,
-        }),
-      });
-
-      if (!tokenResp.ok) {
-        return new Response('GitHub OAuth token exchange failed', { status: 502 });
-      }
-      const tokenJson = (await tokenResp.json()) as { access_token?: string };
-      if (!tokenJson.access_token) {
-        return new Response('GitHub OAuth returned no access token', { status: 502 });
-      }
-
-      const userResp = await fetch('https://api.github.com/user', {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${tokenJson.access_token}`,
-          'User-Agent': 'aviary-2-edge-cloudflare/0.1',
-        },
-      });
-      if (!userResp.ok) {
-        return new Response('GitHub user lookup failed', { status: 502 });
-      }
-      const ghUser = (await userResp.json()) as {
-        id: number;
-        login: string;
-        avatar_url?: string;
-      };
-
-      const allowed = (env.ALLOWED_GITHUB_LOGINS ?? '')
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-      if (allowed.length > 0 && !allowed.includes(ghUser.login.toLowerCase())) {
-        return new Response('GitHub user is not allowlisted for this Aviary 2 deployment', {
-          status: 403,
-        });
-      }
-
-      const profile: UserProfile = {
-        id: `github:${ghUser.id}`,
-        login: ghUser.login,
-        avatar_url: ghUser.avatar_url ?? null,
-      };
-      const signed = await signSession(profile, env.SESSION_SIGNING_SECRET);
-      const cookie = `${SESSION_COOKIE}=${signed}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`;
-
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: '/',
-          'Set-Cookie': cookie,
-        },
-      });
+      // Cloudflare Access intercepts protected routes automatically at the edge
+      return Response.redirect(`${env.PUBLIC_BASE_URL.replace(/\/$/, '')}/`, 302);
     }
 
     if (url.pathname === '/auth/logout' && request.method === 'POST') {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          'Set-Cookie': `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
-        },
-      });
+      return jsonResponse({ logout_url: '/cdn-cgi/access/logout' }, 200);
     }
 
     // Pass-through canonical Conversation Server API + SSE streams
@@ -245,7 +191,7 @@ export default {
           {
             category: 'policy_refusal',
             code: 'unauthenticated',
-            message: 'Please sign in with GitHub',
+            message: 'Cloudflare Access authentication required',
             correlation_id: correlationId,
             retryable: false,
           },
@@ -303,6 +249,7 @@ export default {
           lower === 'host' ||
           lower === 'cookie' ||
           lower === 'cf-connecting-ip' ||
+          lower === 'cf-access-jwt-assertion' ||
           lower === 'content-length'
         ) {
           continue;

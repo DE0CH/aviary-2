@@ -192,7 +192,9 @@ export function App() {
             href="/auth/login"
             className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-white"
           >
-            Sign in with GitHub
+            {auth.auth_provider === 'cloudflare_access'
+              ? 'Sign in with Cloudflare Access'
+              : 'Sign in with GitHub'}
           </a>
         </div>
       </div>
@@ -318,6 +320,10 @@ export function App() {
               <button
                 type="button"
                 onClick={async () => {
+                  if (auth.auth_provider === 'cloudflare_access') {
+                    window.location.href = '/cdn-cgi/access/logout';
+                    return;
+                  }
                   await api.logout();
                   window.location.reload();
                 }}
