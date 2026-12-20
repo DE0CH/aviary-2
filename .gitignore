@@ -33,6 +33,10 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
+# Python
+__pycache__/
+*.pyc
+
 # OS & Editor
 .DS_Store
 .idea/
