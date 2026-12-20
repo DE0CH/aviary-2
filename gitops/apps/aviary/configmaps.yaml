@@ -21,6 +21,16 @@ metadata:
   namespace: aviary
 data:
   gateway-policy.toml: |
+    allowed_connect_hosts = [
+      "*.googleapis.com",
+      "accounts.google.com",
+      "oauth2.googleapis.com",
+      "*.google.com",
+      "openrouter.ai",
+      "api.github.com",
+      "github.com",
+    ]
+
     [[services]]
     name = "conversation-server"
     upstream_base_url = "http://aviary-server.aviary.svc.cluster.local:8081"

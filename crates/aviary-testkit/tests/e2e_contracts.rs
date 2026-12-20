@@ -109,6 +109,7 @@ async fn full_five_role_synthetic_e2e_flow() {
         jwks_cache_ttl: Duration::from_secs(60),
         liveness_cache_ttl: Duration::from_secs(15),
         policy: GatewayPolicyConfig {
+            allowed_connect_hosts: vec![],
             services: vec![
                 VirtualServiceConfig {
                     name: "conversation-server".to_string(),
@@ -368,6 +369,7 @@ async fn gateway_policy_fencing_and_contract_version_enforcement() {
         jwks_cache_ttl: Duration::from_secs(60),
         liveness_cache_ttl: Duration::from_secs(15),
         policy: GatewayPolicyConfig {
+            allowed_connect_hosts: vec![],
             services: vec![
                 VirtualServiceConfig {
                     name: "conversation-server".to_string(),

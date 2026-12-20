@@ -42,7 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=rust-builder /app/target/release/aviary-gateway /usr/local/bin/aviary-gateway
 COPY scripts/gateway-entrypoint.sh /usr/local/bin/gateway-entrypoint.sh
 RUN chmod +x /usr/local/bin/gateway-entrypoint.sh
-EXPOSE 8083 51820/udp
+EXPOSE 8083 8084 51820/udp
 ENTRYPOINT ["/usr/local/bin/gateway-entrypoint.sh"]
 
 FROM runtime-base AS aviary-supervisor

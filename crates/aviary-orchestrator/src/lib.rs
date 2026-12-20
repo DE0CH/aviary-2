@@ -147,6 +147,10 @@ pub fn build_router(state: OrchestratorState) -> Router {
             "/internal/v1/sandboxes/{sandbox_id}/control",
             post(forward_control),
         )
+        .route(
+            "/internal/v1/sandboxes/{sandbox_id}/agy-auth",
+            get(get_agy_auth),
+        )
         .route("/internal/v1/warm-hints", post(receive_warm_hint))
         .route(
             "/internal/v1/state/{conversation_id}",
@@ -731,6 +735,28 @@ async fn forward_control(
             )),
         )
             .into_response(),
+    }
+}
+
+async fn get_agy_auth(
+    State(state): State<OrchestratorState>,
+    headers: HeaderMap,
+    Path(sandbox_id): Path<Uuid>,
+) -> Response {
+    let cid = correlation_id(&headers);
+    let (verified_sandbox_id, _conv_id, _lease_epoch) =
+        match require_gateway_auth(&state, &headers, &cid) {
+            Ok(id) => id,
+            Err(resp) => return resp,
+        };
+    if verified_sandbox_id != sandbox_id {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let auth_path = std::env::var("AVIARY_AGY_AUTH_FILE")
+        .unwrap_or_else(|_| "/etc/aviary/agy-auth/antigravity-oauth-token-unified".to_string());
+    match tokio::fs::read(&auth_path).await {
+        Ok(bytes) if !bytes.is_empty() => (StatusCode::OK, bytes).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

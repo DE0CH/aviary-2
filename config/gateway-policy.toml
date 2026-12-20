@@ -1,6 +1,16 @@
 # Aviary 2 Egress & Policy Gateway — Declarative Virtual Service Routes
 # Zero organization logic lives in core; add/remove routes or auth modes here.
 
+allowed_connect_hosts = [
+  "*.googleapis.com",
+  "accounts.google.com",
+  "oauth2.googleapis.com",
+  "*.google.com",
+  "openrouter.ai",
+  "api.github.com",
+  "github.com",
+]
+
 [[services]]
 name = "conversation-server"
 upstream_base_url = "http://aviary-server.aviary.svc.cluster.local:8081"

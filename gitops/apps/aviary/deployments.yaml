@@ -135,6 +135,10 @@ spec:
                 optional: true
             - secretRef:
                 name: aviary-aws-orchestrator
+          volumeMounts:
+            - name: agy-auth
+              mountPath: /etc/aviary/agy-auth
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /readyz
@@ -154,6 +158,11 @@ spec:
             limits:
               cpu: 1000m
               memory: 512Mi
+      volumes:
+        - name: agy-auth
+          secret:
+            secretName: aviary-agy-auth
+            optional: true
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -186,6 +195,8 @@ spec:
           ports:
             - name: http
               containerPort: 8083
+            - name: proxy
+              containerPort: 8084
             - name: wireguard
               containerPort: 51820
               hostPort: 51820

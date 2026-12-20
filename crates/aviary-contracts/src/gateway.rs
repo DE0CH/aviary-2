@@ -42,4 +42,7 @@ pub struct VirtualServiceConfig {
 #[serde(deny_unknown_fields)]
 pub struct GatewayPolicyConfig {
     pub services: Vec<VirtualServiceConfig>,
+    /// Allowlisted `host` patterns for authenticated HTTP CONNECT tunneling (e.g. `*.googleapis.com`).
+    #[serde(default)]
+    pub allowed_connect_hosts: Vec<String>,
 }

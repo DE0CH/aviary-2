@@ -170,6 +170,7 @@ pub async fn run_supervisor(config: SupervisorConfig) -> anyhow::Result<()> {
     };
 
     let adapter_ctx = AdapterContext {
+        sandbox_id: config.sandbox_id,
         workspace_dir: config.workspace_dir.clone(),
         session_state_dir: config.session_state_dir.clone(),
         gateway_base_url: config.gateway_base_url.clone(),

@@ -1,3 +1,5 @@
+pub mod connect_proxy;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -127,7 +129,14 @@ impl GatewayState {
         result
     }
 
-    async fn verify_sandbox_token(&self, token: &str) -> Result<SandboxIdentityClaims, String> {
+    pub(crate) fn allowed_connect_hosts(&self) -> &[String] {
+        &self.config.policy.allowed_connect_hosts
+    }
+
+    pub(crate) async fn verify_sandbox_token(
+        &self,
+        token: &str,
+    ) -> Result<SandboxIdentityClaims, String> {
         let header = decode_header(token).map_err(|e| format!("invalid JWT header: {e}"))?;
         if header.alg != Algorithm::EdDSA {
             return Err(format!("unsupported JWT algorithm {:?}", header.alg));
@@ -150,7 +159,7 @@ impl GatewayState {
 
     /// Checks sandbox liveness with caching and graceful degradation if the
     /// orchestrator is momentarily unreachable (so active turns do not break).
-    async fn check_liveness(&self, sandbox_id: Uuid) -> Result<bool, String> {
+    pub(crate) async fn check_liveness(&self, sandbox_id: Uuid) -> Result<bool, String> {
         {
             let guard = self.liveness_cache.read().await;
             if let Some(entry) = guard.get(&sandbox_id)
@@ -561,9 +570,9 @@ async fn handle_proxy(
         {
             continue;
         }
-        // In gateway_injected mode, strip sandbox's Authorization & injected secret header
+        // In gateway_injected mode, strip sandbox's Authorization, API key headers, & injected secret header
         if service_cfg.auth_mode == RouteAuthMode::GatewayInjected {
-            if lower == "authorization" {
+            if lower == "authorization" || lower == "x-api-key" || lower == "x-goog-api-key" {
                 continue;
             }
             if let Some(inject_hdr) = &service_cfg.inject_header_name

@@ -48,23 +48,27 @@ impl ServerConfig {
             HarnessCatalogItem {
                 kind: HarnessKind::ClaudeCode,
                 display_name: "Claude Code".to_string(),
-                description: "Claude Code CLI routed through OpenRouter via Egress Gateway"
-                    .to_string(),
-                default_model: "anthropic/claude-sonnet-4.6".to_string(),
+                description: "Claude Code CLI via OpenRouter (DeepSeek & GLM models)".to_string(),
+                default_model: "deepseek/deepseek-v4.1-flash".to_string(),
                 models: vec![
-                    "anthropic/claude-sonnet-4.6".to_string(),
-                    "anthropic/claude-opus-4.6".to_string(),
-                    "anthropic/claude-haiku-4.5".to_string(),
-                    "openai/gpt-5.2-codex".to_string(),
-                    "deepseek/deepseek-r1".to_string(),
+                    "deepseek/deepseek-v4.1-flash".to_string(),
+                    "deepseek/deepseek-v4-pro".to_string(),
+                    "z-ai/glm-5.3".to_string(),
+                    "z-ai/glm-5.3-prime".to_string(),
                 ],
             },
             HarnessCatalogItem {
                 kind: HarnessKind::Antigravity,
                 display_name: "Antigravity".to_string(),
-                description: "Google DeepMind's Antigravity CLI (Google subscription)".to_string(),
-                default_model: "gemini-2.5-pro".to_string(),
-                models: vec!["gemini-2.5-pro".to_string(), "gemini-2.5-flash".to_string()],
+                description: "Antigravity CLI powered by Gemini 4 Neon (Google subscription)"
+                    .to_string(),
+                default_model: "gemini-4-neon-high".to_string(),
+                models: vec![
+                    "gemini-4-neon-high".to_string(),
+                    "gemini-4-neon-xhigh".to_string(),
+                    "gemini-4-neon-medium".to_string(),
+                    "gemini-4-neon-low".to_string(),
+                ],
             },
         ]
     }
@@ -508,7 +512,7 @@ fn spawn_ai_title_task(state: ServerState, conv_id: Uuid, first_message: String)
     }
     tokio::spawn(async move {
         let model = std::env::var("AVIARY_TITLE_MODEL")
-            .unwrap_or_else(|_| "anthropic/claude-haiku-4.5".to_string());
+            .unwrap_or_else(|_| "deepseek/deepseek-v4.1-flash".to_string());
         let body = serde_json::json!({
             "model": model,
             "max_tokens": 24,

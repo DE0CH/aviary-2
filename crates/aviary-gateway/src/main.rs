@@ -40,6 +40,18 @@ async fn main() -> anyhow::Result<()> {
         secret_overrides: HashMap::new(),
     })?;
 
+    let proxy_bind_addr: SocketAddr = std::env::var("AVIARY_GATEWAY_PROXY_BIND")
+        .unwrap_or_else(|_| "0.0.0.0:8084".to_string())
+        .parse()?;
+    let proxy_state = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) =
+            aviary_gateway::connect_proxy::serve_connect_proxy(proxy_bind_addr, proxy_state).await
+        {
+            tracing::error!(error = %e, "CONNECT proxy listener exited");
+        }
+    });
+
     let app = build_router(state);
     let listener = TcpListener::bind(bind_addr).await?;
     info!(%bind_addr, "aviary-gateway listening");
