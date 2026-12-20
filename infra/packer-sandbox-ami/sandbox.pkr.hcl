@@ -14,7 +14,12 @@ variable "aws_region" {
 
 variable "supervisor_binary_path" {
   type    = string
-  default = "../../target/release/aviary-supervisor"
+  default = "../../target/x86_64-unknown-linux-musl/release/aviary-supervisor"
+}
+
+variable "agy_binary_path" {
+  type    = string
+  default = "/home/admin/.local/bin/agy"
 }
 
 source "amazon-ebs" "aviary_sandbox" {
@@ -54,6 +59,11 @@ build {
   provisioner "file" {
     source      = var.supervisor_binary_path
     destination = "/tmp/aviary-supervisor"
+  }
+
+  provisioner "file" {
+    source      = var.agy_binary_path
+    destination = "/tmp/agy"
   }
 
   provisioner "file" {

@@ -108,7 +108,8 @@ pub struct ConversationDetail {
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct CreateConversationRequest {
-    pub title: String,
+    #[serde(default)]
+    pub title: Option<String>,
     pub harness: HarnessKind,
     #[serde(default)]
     pub model: Option<String>,
@@ -125,6 +126,8 @@ pub struct ForkConversationRequest {
     pub target_model: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub initial_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

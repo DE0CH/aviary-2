@@ -24,6 +24,9 @@ spec:
                 name: aviary-config
             - secretRef:
                 name: aviary-runtime-secrets
+            - secretRef:
+                name: aviary-model-secrets
+                optional: true
           readinessProbe:
             httpGet:
               path: /readyz
@@ -70,6 +73,9 @@ spec:
                 name: aviary-config
             - secretRef:
                 name: aviary-runtime-secrets
+            - secretRef:
+                name: aviary-model-secrets
+                optional: true
           env:
             - name: DATABASE_URL
               valueFrom:
@@ -115,6 +121,7 @@ spec:
       containers:
         - name: aviary-orchestrator
           image: ghcr.io/de0ch/aviary-orchestrator:latest
+          imagePullPolicy: Always
           ports:
             - containerPort: 8082
           envFrom:
@@ -122,6 +129,9 @@ spec:
                 name: aviary-config
             - secretRef:
                 name: aviary-runtime-secrets
+            - secretRef:
+                name: aviary-model-secrets
+                optional: true
             - secretRef:
                 name: aviary-aws-orchestrator
           readinessProbe:
@@ -151,6 +161,8 @@ metadata:
   namespace: aviary
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: aviary-gateway
@@ -159,13 +171,24 @@ spec:
       labels:
         app: aviary-gateway
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: aviary-2-sin-worker-1
       terminationGracePeriodSeconds: 45
       containers:
         - name: aviary-gateway
           image: ghcr.io/de0ch/aviary-gateway:latest
+          imagePullPolicy: Always
+          securityContext:
+            capabilities:
+              add:
+                - NET_ADMIN
           ports:
             - name: http
               containerPort: 8083
+            - name: wireguard
+              containerPort: 51820
+              hostPort: 51820
+              protocol: UDP
           env:
             - name: AVIARY_GATEWAY_POLICY_FILE
               value: /etc/aviary/gateway-policy.toml
@@ -176,6 +199,10 @@ spec:
                 name: aviary-runtime-secrets
             - secretRef:
                 name: aviary-model-secrets
+                optional: true
+            - secretRef:
+                name: aviary-wg-hub
+                optional: true
           volumeMounts:
             - name: policy
               mountPath: /etc/aviary

@@ -37,10 +37,13 @@ COPY --from=rust-builder /app/target/release/aviary-orchestrator /usr/local/bin/
 EXPOSE 8082
 ENTRYPOINT ["/usr/local/bin/aviary-orchestrator"]
 
-FROM runtime-base AS aviary-gateway
+FROM debian:bookworm-slim AS aviary-gateway
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 curl wireguard-tools iproute2 && rm -rf /var/lib/apt/lists/*
 COPY --from=rust-builder /app/target/release/aviary-gateway /usr/local/bin/aviary-gateway
-EXPOSE 8083
-ENTRYPOINT ["/usr/local/bin/aviary-gateway"]
+COPY scripts/gateway-entrypoint.sh /usr/local/bin/gateway-entrypoint.sh
+RUN chmod +x /usr/local/bin/gateway-entrypoint.sh
+EXPOSE 8083 51820/udp
+ENTRYPOINT ["/usr/local/bin/gateway-entrypoint.sh"]
 
 FROM runtime-base AS aviary-supervisor
 COPY --from=rust-builder /app/target/release/aviary-supervisor /usr/local/bin/aviary-supervisor

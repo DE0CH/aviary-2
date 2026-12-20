@@ -200,7 +200,7 @@ async fn full_five_role_synthetic_e2e_flow() {
     let created: ConversationSummary = client
         .post(format!("{edge_url}/api/v1/conversations"))
         .json(&CreateConversationRequest {
-            title: "Deploy Talos cluster".to_string(),
+            title: Some("Deploy Talos cluster".to_string()),
             harness: HarnessKind::Synthetic,
             model: None,
             initial_message: Some("Build and ask approval before applying".to_string()),
@@ -282,6 +282,7 @@ async fn full_five_role_synthetic_e2e_flow() {
             target_harness: HarnessKind::Antigravity,
             target_model: None,
             title: None,
+            initial_message: None,
         })
         .send()
         .await

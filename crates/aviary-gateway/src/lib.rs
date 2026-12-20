@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, delete, get, post};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -236,9 +236,125 @@ pub fn build_router(state: GatewayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(healthz))
+        .route("/internal/v1/wg/peers", post(register_wg_peer))
+        .route("/internal/v1/wg/peers/{pubkey}", delete(remove_wg_peer))
+        .route("/internal/v1/wg/control", post(relay_wg_control))
         .route("/v1/services/{service}", any(proxy_service_root))
         .route("/v1/services/{service}/{*rest}", any(proxy_service_path))
         .with_state(state)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisterWgPeerRequest {
+    public_key: String,
+    allowed_ip: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayWgControlRequest {
+    target_url: String,
+    payload: serde_json::Value,
+}
+
+fn check_internal_auth(state: &GatewayState, headers: &HeaderMap) -> bool {
+    headers
+        .get(aviary_contracts::HEADER_INTERNAL_AUTH)
+        .and_then(|v| v.to_str().ok())
+        == Some(state.config.internal_auth_secret.as_str())
+}
+
+async fn register_wg_peer(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    axum::Json(req): axum::Json<RegisterWgPeerRequest>,
+) -> Response {
+    if !check_internal_auth(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let allowed = format!("{}/32", req.allowed_ip.trim_end_matches("/32"));
+    let out = tokio::process::Command::new("wg")
+        .args([
+            "set",
+            "wg0",
+            "peer",
+            &req.public_key,
+            "allowed-ips",
+            &allowed,
+        ])
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => {
+            info!(allowed_ip = %allowed, "registered ephemeral WireGuard sandbox peer");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            warn!(%stderr, "wg set peer failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, stderr.to_string()).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn remove_wg_peer(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Path(pubkey): Path<String>,
+) -> Response {
+    if !check_internal_auth(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let _ = tokio::process::Command::new("wg")
+        .args(["set", "wg0", "peer", &pubkey, "remove"])
+        .output()
+        .await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn relay_wg_control(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    axum::Json(req): axum::Json<RelayWgControlRequest>,
+) -> Response {
+    if !check_internal_auth(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Strictly restrict relay to our WireGuard sandbox subnet (10.200.0.0/16)
+    if !req.target_url.starts_with("http://10.200.") {
+        return (
+            StatusCode::FORBIDDEN,
+            "control relay target must be within WireGuard subnet 10.200.0.0/16",
+        )
+            .into_response();
+    }
+    let cid = headers
+        .get(HEADER_CORRELATION_ID)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    match state
+        .client
+        .post(&req.target_url)
+        .header(HEADER_CORRELATION_ID, cid)
+        .json(&req.payload)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => StatusCode::ACCEPTED.into_response(),
+        Ok(r) => (
+            StatusCode::BAD_GATEWAY,
+            format!("sandbox supervisor returned HTTP {}", r.status()),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            format!("sandbox supervisor unreachable over WireGuard: {e}"),
+        )
+            .into_response(),
+    }
 }
 
 async fn healthz() -> &'static str {

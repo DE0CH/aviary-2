@@ -15,10 +15,10 @@ curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y -qq nodejs
 sudo npm install -g @anthropic-ai/claude-code
 
-# 3. Install Antigravity CLI (agy) if available via official installer
-# (Pin or install into /usr/local/bin/agy during AMI build)
-if [ -n "${AGY_INSTALL_URL:-}" ]; then
-  curl -fsSL "$AGY_INSTALL_URL" | sudo sh
+# 3. Install Antigravity CLI (agy) baked into AMI
+if [ -f /tmp/agy ]; then
+  sudo install -m 0755 /tmp/agy /usr/local/bin/agy
+  sudo rm -f /tmp/agy
 fi
 
 # 4. Create unprivileged sandbox user + workspace/session directories

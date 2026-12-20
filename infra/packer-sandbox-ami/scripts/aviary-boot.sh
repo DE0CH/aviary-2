@@ -29,11 +29,14 @@ EOF
 
 # Configure WireGuard tunnel to Hetzner aviary-gateway (ONLY outbound traffic allowed by AWS SG)
 if [ -n "${AVIARY_WG_GATEWAY_ENDPOINT:-}" ] && [ -n "${AVIARY_WG_GATEWAY_PUBKEY:-}" ]; then
-  WG_PRIV=$(wg genkey)
-  # Deterministic /32 tunnel IP derived from sandbox UUID (10.200.x.y)
-  OCTET3=$(( (0x${AVIARY_SANDBOX_ID:0:2} % 250) + 1 ))
-  OCTET4=$(( (0x${AVIARY_SANDBOX_ID:2:2} % 250) + 2 ))
-  WG_LOCAL_IP="10.200.${OCTET3}.${OCTET4}"
+  WG_PRIV="${AVIARY_WG_PRIVATE_KEY:-$(wg genkey)}"
+  if [ -n "${AVIARY_WG_LOCAL_IP:-}" ]; then
+    WG_LOCAL_IP="${AVIARY_WG_LOCAL_IP}"
+  else
+    OCTET3=$(( (0x${AVIARY_SANDBOX_ID:0:2} % 250) + 1 ))
+    OCTET4=$(( (0x${AVIARY_SANDBOX_ID:2:2} % 250) + 2 ))
+    WG_LOCAL_IP="10.200.${OCTET3}.${OCTET4}"
+  fi
 
   ip link add dev wg0 type wireguard
   ip address add "${WG_LOCAL_IP}/16" dev wg0

@@ -97,6 +97,7 @@ pub trait ConversationStore: Send + Sync {
         prompt_id: Uuid,
         answer: Value,
     ) -> Result<PendingPromptRecord, StoreError>;
+    async fn update_title(&self, conversation_id: Uuid, title: String) -> Result<(), StoreError>;
     async fn search(&self, user_id: &str, query: &str) -> Result<Vec<SearchHit>, StoreError>;
 }
 
@@ -637,6 +638,15 @@ impl ConversationStore for PgConversationStore {
         })
     }
 
+    async fn update_title(&self, conversation_id: Uuid, title: String) -> Result<(), StoreError> {
+        sqlx::query("UPDATE conversations SET title = $1, updated_at = NOW() WHERE id = $2")
+            .bind(title)
+            .bind(conversation_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn search(&self, user_id: &str, query: &str) -> Result<Vec<SearchHit>, StoreError> {
         let rows = sqlx::query(
             r#"
@@ -963,6 +973,15 @@ impl ConversationStore for InMemoryConversationStore {
         prompt.answer = Some(answer);
         prompt.resolved_at = Some(Utc::now());
         Ok(prompt.clone())
+    }
+
+    async fn update_title(&self, conversation_id: Uuid, title: String) -> Result<(), StoreError> {
+        let mut guard = self.data.write().await;
+        if let Some((conv, _)) = guard.conversations.get_mut(&conversation_id) {
+            conv.title = title;
+            conv.updated_at = Utc::now();
+        }
+        Ok(())
     }
 
     async fn search(&self, user_id: &str, query: &str) -> Result<Vec<SearchHit>, StoreError> {

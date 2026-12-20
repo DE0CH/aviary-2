@@ -475,6 +475,84 @@ async fn list_conversations(State(state): State<ServerState>, headers: HeaderMap
     }
 }
 
+fn derive_fallback_title(prompt: &str) -> String {
+    let cleaned = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("New conversation");
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    let mut title = String::new();
+    for w in words {
+        if !title.is_empty() && title.len() + 1 + w.len() > 52 {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(w);
+    }
+    if title.is_empty() {
+        "New conversation".to_string()
+    } else {
+        title
+    }
+}
+
+fn spawn_ai_title_task(state: ServerState, conv_id: Uuid, first_message: String) {
+    let Ok(api_key) = std::env::var("AVIARY_OPENROUTER_API_KEY") else {
+        return;
+    };
+    if api_key.trim().is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        let model = std::env::var("AVIARY_TITLE_MODEL")
+            .unwrap_or_else(|_| "anthropic/claude-haiku-4.5".to_string());
+        let body = serde_json::json!({
+            "model": model,
+            "max_tokens": 24,
+            "temperature": 0.2,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Generate a concise 3-6 word title for this coding task. Output ONLY the plain title with no quotes or punctuation."
+                },
+                {
+                    "role": "user",
+                    "content": first_message.chars().take(600).collect::<String>()
+                }
+            ]
+        });
+        let resp = state
+            .client
+            .post("https://openrouter.ai/api/v1/chat/completions")
+            .bearer_auth(&api_key)
+            .json(&body)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
+        if let Ok(r) = resp
+            && r.status().is_success()
+            && let Ok(json) = r.json::<serde_json::Value>().await
+            && let Some(raw) = json
+                .pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+        {
+            let clean = raw
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .chars()
+                .take(64)
+                .collect::<String>();
+            if !clean.is_empty() {
+                let _ = state.store.update_title(conv_id, clean).await;
+            }
+        }
+    });
+}
+
 async fn create_conversation(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -488,11 +566,19 @@ async fn create_conversation(
 
     let model = state.resolve_model(req.harness, req.model);
     let conv_id = Uuid::new_v4();
-    let title = if req.title.trim().is_empty() {
-        "Untitled conversation".to_string()
-    } else {
-        req.title.trim().to_string()
-    };
+    let explicit_title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let auto_title = explicit_title.is_none();
+    let title = explicit_title.unwrap_or_else(|| {
+        req.initial_message
+            .as_deref()
+            .map(derive_fallback_title)
+            .unwrap_or_else(|| "New conversation".to_string())
+    });
 
     let summary = match state
         .store
@@ -514,6 +600,9 @@ async fn create_conversation(
     if let Some(initial) = req.initial_message
         && !initial.trim().is_empty()
     {
+        if auto_title {
+            spawn_ai_title_task(state.clone(), conv_id, initial.clone());
+        }
         if let Ok(ev) = state
             .store
             .append_event(
@@ -877,7 +966,7 @@ async fn fork_conversation(
         .store
         .create_conversation(NewConversation {
             id: new_id,
-            user_id: user.id,
+            user_id: user.id.clone(),
             title: new_title,
             harness: req.target_harness,
             model,
@@ -907,7 +996,7 @@ async fn fork_conversation(
                 conversation_id: new_id,
                 sandbox_id: None,
                 lease_epoch: 0,
-                correlation_id: cid,
+                correlation_id: cid.clone(),
                 kind: HarnessEventKind::SandboxLifecycle {
                     state: SandboxState::Absent,
                     detail: format!(
@@ -922,7 +1011,51 @@ async fn fork_conversation(
         )
         .await;
 
-    (StatusCode::CREATED, axum::Json(created)).into_response()
+    if let Some(initial) = req.initial_message
+        && !initial.trim().is_empty()
+    {
+        if let Ok(ev) = state
+            .store
+            .append_event(
+                AppendEventInput {
+                    id: Uuid::new_v4(),
+                    conversation_id: new_id,
+                    sandbox_id: None,
+                    lease_epoch: 0,
+                    correlation_id: cid.clone(),
+                    kind: HarnessEventKind::UserMessage {
+                        text: initial.clone(),
+                        attachments: vec![],
+                    },
+                },
+                false,
+            )
+            .await
+        {
+            state.publish_event(ev).await;
+        }
+
+        let control = ControlInput::SendMessage {
+            correlation_id: cid.clone(),
+            text: initial,
+            attachments: vec![],
+            instructions,
+        };
+        if let Err(env) = state
+            .ensure_or_dispatch_control(&created, control, &cid)
+            .await
+        {
+            return (StatusCode::BAD_GATEWAY, axum::Json(env)).into_response();
+        }
+    }
+
+    let fresh = state
+        .store
+        .get_conversation_summary(new_id, Some(&user.id))
+        .await
+        .unwrap_or(created);
+
+    (StatusCode::CREATED, axum::Json(fresh)).into_response()
 }
 
 async fn stop_conversation_sandbox(

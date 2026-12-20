@@ -51,6 +51,7 @@ aws-sdk-ec2 = "1.124"
 aws-sdk-s3 = "1.82"
 hex = "0.4"
 urlencoding = "2.1"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 
 [workspace.lints.clippy]
 all = "warn"

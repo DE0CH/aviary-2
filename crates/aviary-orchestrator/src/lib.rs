@@ -679,14 +679,35 @@ async fn forward_control(
             .into_response();
     };
 
-    match state
-        .client
-        .post(&url)
-        .header(HEADER_CORRELATION_ID, &cid)
-        .json(&input)
-        .send()
-        .await
-    {
+    let resp_result = if url.starts_with("http://10.200.") {
+        let gw_internal = std::env::var("AVIARY_GATEWAY_INTERNAL_URL")
+            .unwrap_or_else(|_| "http://aviary-gateway.aviary.svc.cluster.local:8083".to_string());
+        let relay_url = format!(
+            "{}/internal/v1/wg/control",
+            gw_internal.trim_end_matches('/')
+        );
+        state
+            .client
+            .post(&relay_url)
+            .header(HEADER_INTERNAL_AUTH, &state.config.internal_auth_secret)
+            .header(HEADER_CORRELATION_ID, &cid)
+            .json(&serde_json::json!({
+                "target_url": url,
+                "payload": input,
+            }))
+            .send()
+            .await
+    } else {
+        state
+            .client
+            .post(&url)
+            .header(HEADER_CORRELATION_ID, &cid)
+            .json(&input)
+            .send()
+            .await
+    };
+
+    match resp_result {
         Ok(resp) if resp.status().is_success() => StatusCode::ACCEPTED.into_response(),
         Ok(resp) => (
             StatusCode::BAD_GATEWAY,
