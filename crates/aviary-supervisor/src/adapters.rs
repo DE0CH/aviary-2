@@ -393,7 +393,8 @@ impl AntigravityAdapter {
     async fn ensure_agy_auth_hydrated(&self, ctx: &AdapterContext, agy_home: &Path) {
         let cli_dir = agy_home.join(".gemini").join("antigravity-cli");
         let token_file = cli_dir.join("antigravity-oauth-token-unified");
-        if token_file.exists() {
+        let session_marker = cli_dir.join("antigravity-oauth-token-unified-session");
+        if token_file.exists() && session_marker.exists() {
             return;
         }
         let url = format!(
@@ -413,11 +414,17 @@ impl AntigravityAdapter {
         {
             let _ = tokio::fs::create_dir_all(&cli_dir).await;
             if tokio::fs::write(&token_file, &bytes).await.is_ok() {
+                let _ = tokio::fs::write(&session_marker, b"").await;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let _ = tokio::fs::set_permissions(
                         &token_file,
+                        std::fs::Permissions::from_mode(0o600),
+                    )
+                    .await;
+                    let _ = tokio::fs::set_permissions(
+                        &session_marker,
                         std::fs::Permissions::from_mode(0o600),
                     )
                     .await;
