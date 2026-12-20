@@ -35,6 +35,10 @@ helm upgrade --install hccm hcloud/hcloud-cloud-controller-manager \
   --set networking.enabled=true \
   --wait
 
+# Restart Cilium so all nodes bind VXLAN to private 10.0.1.x IPs assigned by hccm
+kubectl -n kube-system rollout restart ds/cilium
+kubectl -n kube-system rollout status ds/cilium --timeout=120s
+
 echo "3/4 Installing Argo CD..."
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 helm upgrade --install argocd argo/argo-cd \
